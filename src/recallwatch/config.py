@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(os.environ.get("RECALLWATCH_ROOT", Path(__file__).resolve().parents[2]))
 CONFIG_DIR = ROOT / "config"
-DATA_DIR = ROOT / "data"
+DATA_DIR = Path(os.environ.get("RECALLWATCH_DATA_DIR", ROOT / "data"))  # tests point this at a temp folder
 CACHE_DIR = DATA_DIR / "cache"
 RUNS_DIR = ROOT / "runs"
 OUTPUT_DIR = ROOT / "output"

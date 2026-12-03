@@ -24,7 +24,8 @@ Optional: `brew install terminal-notifier` for click-to-open notifications (othe
 .venv/bin/recallwatch            # check recalls since the last run (first run: 90 days)
 .venv/bin/recallwatch --dry-run  # download + prefilter only, no agents
 .venv/bin/recallwatch list       # show your watchlist
-.venv/bin/python -m pytest       # tests
+.venv/bin/python -m pytest       # tests (offline; includes real Instacart screenshots and CFIA recalls)
+RECALLWATCH_LIVE=1 .venv/bin/python -m pytest tests/test_live_receipts.py -s   # live receipt-reader test (~$0.09 of plan usage)
 ```
 
 (With uv, use `uv run recallwatch …` instead.)

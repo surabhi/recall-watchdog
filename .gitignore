@@ -11,4 +11,4 @@ __pycache__/
 .pytest_cache/
 .env
 # receipt screenshots — personal, never commit
-receipts/
+/receipts/

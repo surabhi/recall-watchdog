@@ -1,0 +1,52 @@
+{
+  "_note": "Hand-labelled from the screenshots. 2026-11-29 has two substitutions: only the delivered replacements count.",
+  "2026-11-22": {
+    "store": "Walmart",
+    "items": [
+      ["Your Fresh Market", "Banana Chocolate Chip Mini Muffins"],
+      ["Great Value", "Organic Free-run Large Brown Eggs"],
+      ["Dairyland", "Skim Milk"],
+      ["Dairyland", "3.25% Organic Milk"],
+      ["Great Value", "Organic Penne"],
+      ["Great Value", "Organic Rotini"],
+      ["Great Value", "Black Turtle Beans"],
+      ["Great Value", "Chick Peas"],
+      ["Great Value", "Navy Beans"],
+      ["Hershey's", "Chipits Milk Chocolate Chips"],
+      ["Your Fresh Market", "Organic White Whole Mushrooms"],
+      ["365 by Whole Foods Market", "California Carrots"],
+      ["", "Yellow Pepper"],
+      ["Christie's", "Good Thins Rice Simply Salt Crackers"],
+      ["Sitara", "Whole Red Lentils"],
+      ["Terra Delyssa", "Organic Pitted Deglet Noor Dates Dried Fruit"]
+    ],
+    "must_not_include": []
+  },
+  "2026-11-29": {
+    "store": "Real Canadian Superstore",
+    "items": [
+      ["Go Bio", "Organic Chicken Bouillon Cubes"],
+      ["Organic Meadow", "Organic Cheddar Cheese Sticks"],
+      ["", "Butter Croissants"],
+      ["Dairyland", "Skim Milk"],
+      ["wildbrine", "Raw Organic Green Kraut"],
+      ["Bioitalia", "Macaroni Noodles"],
+      ["President's Choice", "Organics Frozen Butternut Squash Chunks"],
+      ["President's Choice", "Organic Broccoli Florets"],
+      ["Seaquest", "Pink Salmon Fillets"],
+      ["Silver Hills Bakery", "Organic Sprouted Soft Wheat Bread"],
+      ["Bioitalia", "Tomato Paste"],
+      ["Cal-Organic Farms", "Bunched Organic Carrot"],
+      ["President's Choice", "Organics Yellow Potatoes"],
+      ["", "Organic Gala Apple"],
+      ["", "Bartlett Pear"],
+      ["President's Choice", "Organics White Sliced Mushroom"],
+      ["Bioitalia", "Organic No Sugar Added Whole Kernel Corn"],
+      ["President's Choice", "Organic Shelled Edamame"]
+    ],
+    "must_not_include": [
+      "Go Bio Organic Low Sodium Chicken Bouillon Cubes",
+      "Organic Meadow Mozzarella Cheese Sticks"
+    ]
+  }
+}

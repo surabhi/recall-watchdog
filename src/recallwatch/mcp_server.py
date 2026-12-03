@@ -28,10 +28,11 @@ def _parse(data: str | dict) -> dict:
 
 
 @mcp.tool()
-def find_candidates(group: str) -> dict:
+def find_candidates(group: str, page: int = 1) -> dict:
     """Candidate (your item, recall) pairs for one source group: consumer, food, health or vehicles.
-    Each pair has the item, the recall's affected products and text, and what code already found."""
-    return stages.find_candidates(_run(), group)
+    Pairs reference `items` and `recalls` by id. If `next_page` is not null, call again with that page
+    and judge every pair on every page before saving."""
+    return stages.find_candidates(_run(), group, page)
 
 
 @mcp.tool()

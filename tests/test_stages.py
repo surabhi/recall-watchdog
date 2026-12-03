@@ -41,8 +41,8 @@ def run_dir(tmp_path):
 
 def test_candidates_found(run_dir):
     r = stages.Run(run_dir)
-    assert stages.find_candidates(r, "food")["pair_count"] == 1
-    assert stages.find_candidates(r, "health")["pair_count"] == 1
+    assert stages.find_candidates(r, "food")["total_pairs"] == 1
+    assert stages.find_candidates(r, "health")["total_pairs"] == 1
 
 
 def test_matches_require_real_quotes_and_code_overrides_no_match(run_dir):

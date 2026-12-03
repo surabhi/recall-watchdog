@@ -1,10 +1,8 @@
-# Each line: canonical brand -> other names used in recalls.
-president's choice: [pc, president choice, loblaw, loblaws]
+# Each line: canonical brand -> other names the same brand appears under in recalls.
+# Don't add store or parent-company names (Loblaw, Walmart, Costco…): they appear in
+# many unrelated recalls ("sold at…") and flood the candidates.
+president's choice: [pc, president choice, presidents choice organics, pc organics]
 no name: [noname]
-compliments: [sobeys]
-kirkland signature: [kirkland, costco]
-great value: [walmart]
-life brand: [shoppers drug mart]
-exact: [loblaw exact]
+kirkland signature: [kirkland]
 graco: [graco children's products]
 britax: [britax child safety]

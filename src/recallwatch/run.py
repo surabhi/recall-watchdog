@@ -20,7 +20,8 @@ def write_mcp_config(run_dir: Path) -> Path:
     cfg = {"mcpServers": {"recallwatch": {
         "command": sys.executable,
         "args": ["-m", "recallwatch.mcp_server"],
-        "env": {"RECALLWATCH_RUN_DIR": str(run_dir.resolve()), "RECALLWATCH_ROOT": str(config.ROOT)},
+        "env": {"RECALLWATCH_RUN_DIR": str(run_dir.resolve()), "RECALLWATCH_ROOT": str(config.ROOT),
+                "RECALLWATCH_DATA_DIR": str(config.DATA_DIR)},
     }}}
     path = run_dir / "mcp.json"
     path.write_text(json.dumps(cfg, indent=1))

@@ -23,6 +23,10 @@ STOPWORDS = {
     "tablets", "tablet", "capsules", "caplets", "children", "childrens", "kids", "oral",
     "suspension", "liquid", "cream", "extra", "strength", "regular", "assorted", "various",
     "product", "products", "model", "series", "edition", "plus",
+    # generic grocery words that say nothing about which product it is
+    "organic", "organics", "whole", "free", "natural", "fresh", "white", "sliced", "dried", "large",
+    "small", "medium", "mini", "family", "value", "classic", "plain", "light", "lower", "sodium",
+    "range", "style", "simply", "bunch", "each", "sweet", "salted", "unsalted", "frozen", "chunks",
 }
 PROVINCE_CODES = {
     "BC": "British Columbia", "AB": "Alberta", "SK": "Saskatchewan", "MB": "Manitoba",

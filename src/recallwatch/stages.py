@@ -61,9 +61,10 @@ class Run:
             "brands": r.brands, "official_class": r.official_class, "published": r.published,
             "last_updated": r.last_updated, "provinces": r.provinces,
             "affected_products": [p.model_dump(exclude_defaults=True) for p in r.products][:40],
-            "affected_text": r.affected_text[:2500],
+            # the table is already parsed into affected_products; keep only a short excerpt of the text
+            "affected_text": r.affected_text[:600] if r.products else r.affected_text[:2500],
             "vehicles": [v.model_dump() for v in vehicles][:40],
-            "issue": r.issue[:2000], "what_to_do": r.what_to_do[:1200],
+            "issue": r.issue[:1200], "what_to_do": r.what_to_do[:800],
             "details_available": r.details_available,
         }
         if detail:
@@ -86,22 +87,41 @@ class Run:
 
 # ---------------- reads for agents ----------------
 
-def find_candidates(run: Run, group: str) -> dict:
+PAGE_CHAR_BUDGET = 20_000   # larger tool results are moved to a file the agents can't read
+
+
+def find_candidates(run: Run, group: str, page: int = 1) -> dict:
+    """Pairs reference items and recalls by id; each recall's text is sent once per page.
+    Large groups are split into pages that fit the tool-output limit."""
     if group not in GROUPS:
         return {"error": f"group must be one of {GROUPS}"}
-    out = []
-    for p in run.group_pairs(group):
-        item = run.items[p.item_id]
-        out.append({
-            "pair_id": p.pair_id,
-            "why_code_flagged_it": p.why_candidate,
-            "exact_code_found_by_code": p.code_found,
-            "sold_outside_your_province": p.outside_province,
-            "your_item": run.item_view(item),
-            "recall": run.recall_view(run.recalls[p.recall_id], item),
-        })
-    return {"group": group, "household_province": run.watchlist.household.province,
-            "pair_count": len(out), "pairs": out}
+    pairs = run.group_pairs(group)
+    pages: list[list[Pair]] = [[]]
+    size = 0
+    seen_recalls: set[str] = set()
+    for p in pairs:
+        cost = 400 + (0 if p.recall_id in seen_recalls else
+                      len(json.dumps(run.recall_view(run.recalls[p.recall_id], run.items[p.item_id]))))
+        if pages[-1] and size + cost > PAGE_CHAR_BUDGET:
+            pages.append([])
+            size, seen_recalls = 0, set()
+            cost = 400 + len(json.dumps(run.recall_view(run.recalls[p.recall_id], run.items[p.item_id])))
+        pages[-1].append(p)
+        seen_recalls.add(p.recall_id)
+        size += cost
+    page = max(1, min(page, len(pages)))
+    chunk = pages[page - 1]
+    items = {p.item_id: run.item_view(run.items[p.item_id]) for p in chunk}
+    recalls = {p.recall_id: run.recall_view(run.recalls[p.recall_id], run.items[p.item_id]) for p in chunk}
+    return {
+        "group": group, "household_province": run.watchlist.household.province,
+        "page": page, "pages": len(pages), "next_page": page + 1 if page < len(pages) else None,
+        "total_pairs": len(pairs),
+        "pairs": [{"pair_id": p.pair_id, "item_id": p.item_id, "recall_id": p.recall_id,
+                   "why_code_flagged_it": p.why_candidate, "exact_code_found_by_code": p.code_found,
+                   "sold_outside_your_province": p.outside_province} for p in chunk],
+        "items": items, "recalls": recalls,
+    }
 
 
 def get_matches(run: Run) -> dict:

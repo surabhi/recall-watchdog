@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -41,7 +42,7 @@ DATE_DIR = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 
 
 def folder() -> Path:
-    value = config.settings().get("receipts", {}).get("folder", "receipts")
+    value = os.environ.get("RECALLWATCH_RECEIPTS_DIR") or config.settings().get("receipts", {}).get("folder", "receipts")
     p = Path(value).expanduser()
     return p if p.is_absolute() else config.ROOT / p
 
