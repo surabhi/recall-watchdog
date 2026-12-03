@@ -1,0 +1,7 @@
+# Links allowed in report action steps (plus any domain the recall itself mentions)
+canada.ca
+recalls-rappels.canada.ca
+tc.canada.ca
+tc.gc.ca
+inspection.canada.ca
+healthycanadians.gc.ca

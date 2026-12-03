@@ -1,0 +1,12 @@
+# your household data — never commit
+config/watchlist.yaml
+# generated
+data/
+runs/
+output/
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env

@@ -1,0 +1,15 @@
+[window]
+first_run_days = 90
+overlap_days = 7
+
+[fetch]
+seconds_between_pages = 1.0
+index_max_age_hours = 6
+
+[agents]
+model = "sonnet"            # director and all subagents (set per agent in .claude/agents/*.md)
+max_budget_usd = 2.0
+timeout_minutes = 25
+
+[report]
+max_worth_knowing = 5

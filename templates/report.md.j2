@@ -1,0 +1,75 @@
+# Recall Watchdog — {{ meta.today }}
+Recalls from {{ meta.since }} to {{ meta.today }} · {{ meta.items_checked }} items checked · {{ meta.recall_count }} recalls in the window
+Sources: {% for name, ok in meta.sources_ok.items() %}{{ "✅" if ok else "⚠️" }} {{ name }}{% if not loop.last %} · {% endif %}{% endfor %}
+
+{% if meta.is_example %}
+
+> 🧪 **Example watchlist.** These results are for `config/watchlist.example.yaml`. Add your own items to `config/watchlist.yaml` (or run `recallwatch add`).
+{% endif %}
+{% for name, ok in meta.sources_ok.items() if not ok %}
+
+> ⚠️ **{{ name }} couldn't be checked this time.** This report does NOT mean there were no {{ name }} recalls. The same dates will be checked again on the next run.
+{% endfor %}
+{% if meta.details_unavailable %}
+
+> ℹ️ {{ meta.details_unavailable }} recall page(s) couldn't be read in full; they were checked using their summary only.
+{% endif %}
+
+{% if entries %}
+**{{ summary }}**
+{% for e in entries %}
+
+---
+
+## {{ e.icon }} {{ e.severity_label }} — {{ e.headline }}
+**Your item:** {{ e.item_label }} · {{ e.confidence }}{% if e.updated %} · 🔄 Updated recall{% endif %}
+
+
+{% if e.outside_province %}> 📍 This recall lists distribution outside your province ({{ e.provinces }}). Check your label anyway — products travel.
+
+{% endif %}
+**What's wrong:** {{ e.whats_wrong }}
+
+**Is mine affected?** {{ e.is_mine_affected }}
+
+**What to do now**
+{% for step in e.what_to_do_now %}
+- [ ] {{ step }}
+{% endfor %}
+
+**Remedy:** {{ e.remedy }}
+
+**Contact:** {% if e.contact_phone %}{{ e.contact_phone }}{% endif %}{% if e.contact_phone and e.contact_url %} · {% endif %}{% if e.contact_url %}{{ e.contact_url }}{% endif %}{% if not e.contact_phone and not e.contact_url %}see the official notice{% endif %}
+
+
+
+**Official notice:** {% for u in e.official_urls %}[{{ u.title }}]({{ u.url }}){% if not loop.last %} · {% endif %}{% endfor %}
+
+
+
+<details><summary>Why we think this matches</summary>
+
+{% for v in e.verdicts %}
+- **{{ v.verdict_label }}**{% if v.code_verified %} (code found your {{ v.code_found }} in the recall){% endif %}{% if v.overridden %} — set by code, not the agent{% endif %}: {{ v.reason }}
+{% if v.evidence_quote %}  > "{{ v.evidence_quote }}"
+{% endif %}
+{% endfor %}
+- Severity: {{ e.severity_reason }} (code minimum: {{ e.floor_reason }})
+
+</details>
+{% endfor %}
+{% else %}
+✅ **No recalls matched your {{ meta.items_checked }} items.** We checked {{ meta.recall_count }} recalls from {{ meta.sources_ok.keys() | join(", ") }}{% if meta.already_checked_pairs_skipped %} ({{ meta.already_checked_pairs_skipped }} possible matches were already checked on an earlier run and haven't changed){% endif %}.
+{% endif %}
+{% if worth %}
+
+---
+
+## Worth knowing (your watched categories)
+{% for w in worth %}
+- {{ w.icon }} **{{ w.headline }}** — {{ w.summary }} [Official notice]({{ w.url }})
+{% endfor %}
+{% endif %}
+
+---
+_This is a helper, not an official notice. Always check the official recall page at recalls-rappels.canada.ca or Transport Canada. Nothing here is medical advice._

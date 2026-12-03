@@ -1,0 +1,29 @@
+# Copy to config/watchlist.yaml (gitignored) and replace with your own items,
+# or run `uv run recallwatch add`.
+household:
+  province: "ON"          # 2-letter code in quotes; used to flag food recalls sold only elsewhere
+  kids_under_3: true      # raises severity for infant products
+
+# Recalls in these categories are shown under "Worth knowing" even if they
+# aren't your exact product (urgent/high only, max 5).
+watch_categories: [infant_products, car_seats]
+
+items:
+  - category: car_seat
+    brand: Britax
+    product: B-Safe Gen2 infant car seat
+    bought: 2022
+  - category: food
+    brand: President's Choice
+    product: graham cookies lunch box packs
+  - category: medicine
+    brand: JAMP
+    product: senna tablets
+  - category: appliance
+    brand: Instant Pot
+    product: Duo 7-in-1 pressure cooker
+    model: IP-DUO60
+  - category: vehicle
+    make: Honda
+    model: CR-V
+    year: 2021
