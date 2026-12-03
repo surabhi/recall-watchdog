@@ -13,6 +13,8 @@ _Created 2026-12-03 · v3 (2026-12-03): Canada only, Markdown report; **data sou
 
 Done today means: `uv run recallwatch` gives a correct 90-day report. It's built and tested with the example watchlist; you fill in `config/watchlist.yaml` (or use `recallwatch add`) before your real run. `uv` and `terminal-notifier` are installed with Homebrew (decided 2026-12-03).
 
+**Receipts (v1.1, added 2026-12-03):** drop Instacart/receipt screenshots into `receipts/`. A separate `claude -p` call runs the **receipt-reader** agent. It can `Read` only this run's staged copies (HEIC is converted with `sips`) and saves through `save_receipt`. That schema forbids extra fields, so there's nowhere to put names, addresses, payment details, order numbers or prices. Items go into a separate list (`data/receipt_items.json`) that's merged into each check. Food expires after 183 days and health products after 730 days; everything else never expires. New receipt items trigger the full 90-day window. `recallwatch receipts` lists them, and `recallwatch promote <id>` copies one into the watchlist.
+
 **How v1 differs from the design below (2026-12-03):**
 - `confirm_match`, `severity_floor` and `check_action_facts` aren't separate agent tools. Code applies them **inside `save_stage`**, so agents can't skip them. Code-found matches, severity floors and fact checks are computed before or at save time, which also means fewer agent steps.
 - Agent tools are `find_candidates`, `get_matches`, `get_risk`, `save_stage` and `validate_stage`. Agents have **no** `Read`, `Bash`, `Write` or web tools. The report is rendered by code, not by `render_report`.
@@ -46,7 +48,7 @@ You keep a simple **watchlist of things your household owns**: car seats, cribs,
 |---|---|---|
 | 1 | Framework | Same as the other projects: **`claude -p`** + subagents in `.claude/agents/*.md` + a local Python **MCP server** + **hooks** for tracing. No Claude API, no Agent SDK |
 | 2 | Country | **Canada only**: Health Canada, CFIA and Transport Canada recalls |
-| 3 | Sensitive data | **No accounts, email, receipts, VINs or allergy info.** The watchlist is a plain file you write, kept out of git |
+| 3 | Sensitive data | **No accounts, email, VINs or allergy info.** The watchlist is a plain file you write, kept out of git. **Receipts (added 2026-12-03):** screenshots in a gitignored folder; the receipt-reader agent reads the whole image (your choice), but only products, sizes, categories, store and date are stored |
 | 4 | Matching | **Code finds candidates, agents judge them, code confirms what it can.** Every match shows its confidence and the quote from the recall that supports it |
 | 5 | Missing vs. false alarms | **Missing a real recall is worse than a false alarm.** Uncertain cases are shown as "Check your label", never silently dropped |
 | 6 | Severity | **Code sets a minimum** from official fields (CFIA Class 1, health-product Type I, car seats); agents can raise severity, never lower it |

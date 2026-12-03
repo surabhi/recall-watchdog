@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Group = Literal["consumer", "food", "health", "vehicles"]
 GROUPS: tuple[Group, ...] = ("consumer", "food", "health", "vehicles")
@@ -76,14 +76,21 @@ class Item(BaseModel):
     make: str = ""           # vehicles
     year: int | None = None  # vehicles
     bought: int | None = None
+    size: str = ""
+    source: Literal["watchlist", "receipt"] = "watchlist"
+    purchased: str | None = None   # YYYY-MM-DD, receipt items only
     item_id: str = ""
 
     def label(self) -> str:
         if self.category == "vehicle":
             return f"{self.year or ''} {self.make} {self.model}".strip()
         bits = [self.brand, self.product]
+        if self.size:
+            bits.append(self.size)
         if self.model:
             bits.append(f"(model {self.model})")
+        if self.source == "receipt":
+            bits.append(f"(receipt, bought {self.purchased})" if self.purchased else "(from a receipt)")
         return " ".join(b for b in bits if b)
 
 
@@ -104,6 +111,32 @@ class Watchlist(BaseModel):
     household: Household = Household()
     watch_categories: list[str] = []
     items: list[Item] = []
+
+
+# ---------- receipts (receipt-reader agent output) ----------
+
+ReceiptCategory = Literal[
+    "food", "medicine", "natural_health", "medical_device", "infant_product", "toy", "appliance",
+    "electronics", "household", "cosmetic", "clothing", "furniture", "sports", "tool", "other",
+]
+
+
+class ReceiptItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    category: ReceiptCategory
+    brand: str = Field("", max_length=80)
+    product: str = Field(min_length=2, max_length=160)
+    size: str = Field("", max_length=40)
+
+
+class ReceiptStage(BaseModel):
+    """Only products and a date. There are deliberately no fields for names, addresses,
+    payment details, order numbers or prices."""
+    model_config = ConfigDict(extra="forbid")
+    is_receipt: bool
+    purchase_date: str | None = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    store: str | None = Field(None, max_length=60)
+    items: list[ReceiptItem] = []
 
 
 # ---------- prefilter output (written by code, read by agents) ----------

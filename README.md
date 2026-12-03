@@ -29,6 +29,18 @@ Optional: `brew install terminal-notifier` for click-to-open notifications (othe
 
 (With uv, use `uv run recallwatch …` instead.)
 
+### Receipts (e.g. Instacart screenshots)
+
+Drop receipt or order screenshots (PNG/JPG/WEBP/HEIC) into `receipts/` (gitignored; set another folder in `config/pipeline.toml`). On the next run, the **receipt-reader** agent reads each new image once and saves only the products, sizes, categories and purchase date. There are no fields for your name, address, payment details or order number. The images themselves are sent to Claude to be read.
+
+Receipt items are kept in a separate list (`data/receipt_items.json`), checked alongside your watchlist and dropped by category: food after ~6 months, medicines/health products after ~2 years, everything else never.
+
+```bash
+.venv/bin/recallwatch receipts             # items found in receipts and how long each is checked
+.venv/bin/recallwatch promote item-1a2b3c4d  # copy one into watchlist.yaml (checked forever)
+.venv/bin/recallwatch --no-receipts        # skip receipts for a run
+```
+
 The report is written to `output/YYYY-MM-DD.md`. Each run's files (recalls, candidate pairs, every agent stage, the agent trace and metrics) are in `runs/YYYY-MM-DD_HHMMSS/`.
 
 ## How it works

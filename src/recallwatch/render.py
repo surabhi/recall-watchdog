@@ -82,8 +82,11 @@ def build_context(run_dir: Path) -> dict:
 def _item_label(item: dict) -> str:
     if item["category"] == "vehicle":
         return f"{item.get('year', '')} {item.get('make', '')} {item.get('model', '')}".strip()
-    s = " ".join(x for x in (item.get("brand", ""), item.get("product", "")) if x)
-    return s + (f" (model {item['model']})" if item.get("model") else "")
+    s = " ".join(x for x in (item.get("brand", ""), item.get("product", ""), item.get("size", "")) if x)
+    s += f" (model {item['model']})" if item.get("model") else ""
+    if item.get("source") == "receipt":
+        s += f" · 🧾 from a receipt, bought {item['purchased']}" if item.get("purchased") else " · 🧾 from a receipt"
+    return s
 
 
 def render(run_dir: Path) -> str:

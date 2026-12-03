@@ -10,7 +10,9 @@ import json
 
 from mcp.server.mcpserver import MCPServer
 
-from . import config, stages
+from pydantic import ValidationError
+
+from . import config, receipts, stages
 
 mcp = MCPServer("recallwatch")
 
@@ -60,6 +62,26 @@ def save_stage(stage: str, data: str) -> dict:
 def validate_stage(stage: str) -> dict:
     """Director only: check that a stage ('matches', 'risk' or 'report') has been saved and passed validation."""
     return stages.validate_stage(_run(), stage)
+
+
+@mcp.tool()
+def save_receipt(receipt_id: str, data: str) -> dict:
+    """Receipt reader only: save the products from one receipt image.
+    data is a JSON object string: {"is_receipt": bool, "purchase_date": "YYYY-MM-DD" or null,
+    "store": str or null, "items": [{"category": ..., "brand": ..., "product": ..., "size": ...}]}.
+    No other fields are accepted (never send names, addresses, payment details, order numbers or prices)."""
+    try:
+        return receipts.save(config.run_dir_from_env(), receipt_id, _parse(data))
+    except json.JSONDecodeError as exc:
+        return {"ok": False, "errors": [f"data is not valid JSON: {exc}"]}
+    except ValidationError as exc:
+        return {"ok": False, "errors": [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()]}
+
+
+@mcp.tool()
+def receipts_status() -> dict:
+    """Receipt reader only: which staged receipt images still need to be saved."""
+    return receipts.pending_status(config.run_dir_from_env())
 
 
 if __name__ == "__main__":

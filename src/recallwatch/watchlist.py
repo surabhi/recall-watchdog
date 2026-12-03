@@ -19,6 +19,18 @@ def _item_id(item: Item) -> str:
     return "item-" + hashlib.sha1(key.encode()).hexdigest()[:8]
 
 
+def merge_receipt_items(wl: Watchlist, items: list[Item]) -> Watchlist:
+    """Add receipt items that aren't already on the watchlist (same item id)."""
+    have = {i.item_id for i in wl.items}
+    extra = []
+    for it in items:
+        it.item_id = _item_id(it)
+        if it.item_id not in have:
+            have.add(it.item_id)
+            extra.append(it)
+    return wl.model_copy(update={"items": wl.items + extra})
+
+
 def watchlist_path() -> tuple[Path, bool]:
     """Return (path, is_example)."""
     if config.WATCHLIST.exists():
@@ -48,7 +60,7 @@ def show(wl: Watchlist, is_example: bool) -> str:
     lines.append(f"Watched categories: {', '.join(wl.watch_categories) or '—'}")
     for item in wl.items:
         lines.append(f"  [{item.category}] {item.label()}")
-    lines.append(f"{len(wl.items)} items")
+    lines.append(f"{len(wl.items)} items (receipt items: `recallwatch receipts`)")
     return "\n".join(lines)
 
 

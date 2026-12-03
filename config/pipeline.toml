@@ -13,3 +13,9 @@ timeout_minutes = 25
 
 [report]
 max_worth_knowing = 5
+
+[receipts]
+folder = "receipts"          # drop receipt screenshots here (absolute paths work too, e.g. "~/Documents/Instacart")
+keep_days_food = 183         # food items are checked for ~6 months after purchase
+keep_days_health = 730       # medicines, natural health products, medical devices: ~2 years
+                             # everything else (household, baby products, appliances…) is checked indefinitely
