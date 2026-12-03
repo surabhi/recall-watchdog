@@ -23,29 +23,65 @@ def env(tmp_path, monkeypatch):
     return inbox, run_dir
 
 
-def _stage_one(inbox, run_dir, name="order.png"):
-    (inbox / name).write_bytes(PNG)
-    new = receipts.scan()
-    staged = receipts.stage(run_dir, new)
-    return staged[0]["receipt_id"]
+def _stage(inbox, run_dir):
+    staged = receipts.stage(run_dir, receipts.scan())
+    return {r["key"]: r for r in staged}
 
 
-def test_scan_stage_save_and_not_rescanned(env):
+PNG2 = PNG + b"x"   # different bytes, same image type
+
+
+def test_date_folder_is_one_purchase_with_folder_date(env):
     inbox, run_dir = env
-    (inbox / "notes.txt").write_text("ignored")
-    rid = _stage_one(inbox, run_dir)
-    assert (run_dir / "receipts" / f"{rid}.png").exists()
-    res = receipts.save(run_dir, rid, {"is_receipt": True, "purchase_date": "2026-11-20", "store": "Superstore",
-                                       "items": [{"category": "food", "brand": "President's Choice",
-                                                  "product": "Graham Cookies", "size": "210 g"}]})
-    assert res["ok"] and res["items_saved"] == 1
-    assert receipts.scan() == []                      # same image isn't read twice
-    assert receipts.pending_status(run_dir)["missing"] == []
+    day = inbox / "2026-11-20 superstore"
+    day.mkdir()
+    (day / "a.png").write_bytes(PNG)
+    (day / "b.png").write_bytes(PNG2)
+    (day / "notes.txt").write_text("ignored")
+    (inbox / "loose.png").write_bytes(PNG2 + b"y")
+    staged = _stage(inbox, run_dir)
+    assert set(staged) == {"2026-11-20 superstore", "loose.png"}
+    folder_p = staged["2026-11-20 superstore"]
+    assert folder_p["folder_date"] == "2026-11-20" and len(folder_p["paths"]) == 2
+    assert staged["loose.png"]["folder_date"] is None
+    # folder date wins over the date the agent read
+    res = receipts.save(run_dir, folder_p["receipt_id"], {"is_receipt": True, "purchase_date": "2026-11-19",
+                        "items": [{"category": "food", "brand": "PC", "product": "Graham Cookies"}]})
+    assert res["ok"] and res["purchase_date"] == "2026-11-20"
+    # loose file: date from the receipt
+    res2 = receipts.save(run_dir, staged["loose.png"]["receipt_id"], {"is_receipt": True, "purchase_date": "2026-10-02",
+                         "items": [{"category": "medicine", "brand": "JAMP", "product": "Senna"}]})
+    assert res2["purchase_date"] == "2026-10-02"
+    assert receipts.scan() == []   # nothing re-read
+
+
+def test_adding_a_screenshot_rereads_and_replaces_folder_items(env, tmp_path):
+    inbox, run_dir = env
+    day = inbox / "2026-11-20"
+    day.mkdir()
+    (day / "a.png").write_bytes(PNG)
+    first = _stage(inbox, run_dir)["2026-11-20"]
+    receipts.save(run_dir, first["receipt_id"], {"is_receipt": True,
+                  "items": [{"category": "food", "brand": "PC", "product": "Cookies"}]})
+    (day / "b.png").write_bytes(PNG2)                     # second screenshot added later
+    waiting = receipts.scan()
+    assert [p["key"] for p in waiting] == ["2026-11-20"]
+    run2 = tmp_path / "run2"
+    run2.mkdir()
+    second = {r["key"]: r for r in receipts.stage(run2, waiting)}["2026-11-20"]
+    receipts.save(run2, second["receipt_id"], {"is_receipt": True, "items": [
+        {"category": "food", "brand": "PC", "product": "Cookies"},
+        {"category": "food", "brand": "Kraft", "product": "Peanut Butter"}]})
+    rows = json.loads(receipts.ITEMS.read_text())
+    assert sorted(r["product"] for r in rows) == ["Cookies", "Peanut Butter"]   # replaced, not duplicated
+    groups = receipts.by_date(date(2026, 12, 3))
+    assert groups[0]["date"] == "2026-11-20" and len(groups[0]["items"]) == 2
 
 
 def test_personal_fields_are_rejected(env):
     inbox, run_dir = env
-    rid = _stage_one(inbox, run_dir)
+    (inbox / "x.png").write_bytes(PNG)
+    rid = _stage(inbox, run_dir)["x.png"]["receipt_id"]
     from pydantic import ValidationError
     with pytest.raises(ValidationError):
         receipts.save(run_dir, rid, {"is_receipt": True, "customer_name": "X", "address": "1 Main St",
@@ -57,10 +93,19 @@ def test_personal_fields_are_rejected(env):
 
 def test_unknown_receipt_and_empty_receipt(env):
     inbox, run_dir = env
-    rid = _stage_one(inbox, run_dir)
+    (inbox / "x.png").write_bytes(PNG)
+    rid = _stage(inbox, run_dir)["x.png"]["receipt_id"]
     assert not receipts.save(run_dir, "nope", {"is_receipt": False})["ok"]
     assert not receipts.save(run_dir, rid, {"is_receipt": True, "items": []})["ok"]
     assert receipts.save(run_dir, rid, {"is_receipt": False, "items": []})["ok"]
+
+
+def test_undated_folder_is_flagged(env):
+    inbox, _ = env
+    d = inbox / "groceries"
+    d.mkdir()
+    (d / "a.png").write_bytes(PNG)
+    assert receipts.undated_folders() == ["groceries"]
 
 
 def test_expiry_by_category_and_dedupe(env):

@@ -33,16 +33,17 @@ def cmd_run(args) -> int:
 
     new_receipts = [] if args.no_receipts else receipts.scan()
     if new_receipts and args.dry_run:
-        print(f"{len(new_receipts)} new receipt image(s) waiting; they're read on a normal run.")
+        print(f"{len(new_receipts)} new purchase folder(s) waiting; they're read on a normal run.")
     elif new_receipts:
-        print(f"Reading {len(new_receipts)} new receipt image(s) with the receipt-reader agent…")
+        n_img = sum(len(p["files"]) for p in new_receipts)
+        print(f"Reading {len(new_receipts)} new purchase(s) ({n_img} image(s)) with the receipt-reader agent…")
         staged = receipts.stage(run_dir, new_receipts)
         try:
             run.read_receipts(run_dir, staged)
         except RuntimeError as exc:
             print(f"  Receipt reading failed ({exc}); those receipts will be tried again next run.", file=sys.stderr)
         status = receipts.pending_status(run_dir)
-        print(f"  saved {len(status['saved'])}/{len(staged)} receipts"
+        print(f"  saved {len(status['saved'])}/{len(staged)} purchases"
               + (f"; will retry: {status['missing']}" if status["missing"] else ""))
 
     wl = watchlist.load(wl_path)
@@ -123,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "list":
         path, is_example = watchlist.watchlist_path()
         print(watchlist.show(watchlist.load(path), is_example))
+        print("\nFrom receipts, by purchase date:")
+        print(receipts.show())
         return 0
     if args.cmd == "receipts":
         print(receipts.show())

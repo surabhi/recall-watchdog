@@ -31,12 +31,23 @@ Optional: `brew install terminal-notifier` for click-to-open notifications (othe
 
 ### Receipts (e.g. Instacart screenshots)
 
-Drop receipt or order screenshots (PNG/JPG/WEBP/HEIC) into `receipts/` (gitignored; set another folder in `config/pipeline.toml`). On the next run, the **receipt-reader** agent reads each new image once and saves only the products, sizes, categories and purchase date. There are no fields for your name, address, payment details or order number. The images themselves are sent to Claude to be read.
+Put each purchase's screenshots in a folder named with the **purchase date**:
+
+```
+receipts/
+  2026-11-20/              ← all screenshots from that order (they're read together)
+    IMG_0412.PNG
+    IMG_0413.PNG
+  2026-11-27 costco/       ← anything after the date is just a label
+    receipt.heic
+```
+
+On the next run, the **receipt-reader** agent reads each new purchase folder once, all images together, so items shown on two overlapping screenshots are listed once. It saves only the products, sizes, categories, store and purchase date (taken from the folder name). There are no fields for your name, address, payment details or order number. The images themselves are sent to Claude to be read. If you add a screenshot to a folder later, that folder is re-read and its items replaced. Loose images at the top of `receipts/` also work; their date is read from the receipt.
 
 Receipt items are kept in a separate list (`data/receipt_items.json`), checked alongside your watchlist and dropped by category: food after ~6 months, medicines/health products after ~2 years, everything else never.
 
 ```bash
-.venv/bin/recallwatch receipts             # items found in receipts and how long each is checked
+.venv/bin/recallwatch receipts             # receipt items grouped by purchase date, and how long each is checked
 .venv/bin/recallwatch promote item-1a2b3c4d  # copy one into watchlist.yaml (checked forever)
 .venv/bin/recallwatch --no-receipts        # skip receipts for a run
 ```

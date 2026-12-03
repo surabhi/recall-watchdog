@@ -63,9 +63,14 @@ def read_receipts(run_dir: Path, staged: list[dict], log=print) -> dict:
     img_dir = (run_dir / "receipts").resolve()
     allowed = ["mcp__recallwatch__save_receipt", "mcp__recallwatch__receipts_status", f"Read(/{img_dir}/**)"]
     denied = [t for t in DENIED if t != "Read"] + ["Agent", "Task"]
-    files = "\n".join(f"- receipt_id {r['receipt_id']}: {r['path']}" for r in staged)
-    prompt = ("Read each receipt image below and save its products with save_receipt "
-              "(one call per receipt_id). Then call receipts_status and fix anything missing.\n\n" + files)
+    blocks = []
+    for r in staged:
+        when = f"purchase date {r['folder_date']} (from the folder name)" if r["folder_date"] else "date: read it from the receipt"
+        imgs = "\n".join(f"    - {p}" for p in r["paths"])
+        blocks.append(f"- receipt_id {r['receipt_id']} · folder '{r['key']}' · {when} · {len(r['paths'])} image(s):\n{imgs}")
+    prompt = ("Each receipt_id below is ONE purchase. Read all of its images together and save its products "
+              "once with save_receipt (one call per receipt_id). Then call receipts_status and fix anything missing.\n\n"
+              + "\n".join(blocks))
     cmd = build_command(prompt, mcp_path, agent="receipt-reader", allowed=allowed, denied=denied)
     return _run_claude(run_dir, cmd, "receipts_stream.jsonl", log)
 

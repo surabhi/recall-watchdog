@@ -60,7 +60,7 @@ def show(wl: Watchlist, is_example: bool) -> str:
     lines.append(f"Watched categories: {', '.join(wl.watch_categories) or '—'}")
     for item in wl.items:
         lines.append(f"  [{item.category}] {item.label()}")
-    lines.append(f"{len(wl.items)} items (receipt items: `recallwatch receipts`)")
+    lines.append(f"{len(wl.items)} watchlist items")
     return "\n".join(lines)
 
 
