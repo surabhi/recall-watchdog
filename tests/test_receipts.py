@@ -3,7 +3,7 @@ from datetime import date
 
 import pytest
 
-from recallwatch import config, receipts, watchlist
+from recallwatch import receipts, watchlist
 from recallwatch.schemas import Household, Item, Watchlist
 
 PNG = bytes.fromhex(
@@ -135,3 +135,25 @@ def test_merge_skips_items_already_on_watchlist():
                                                 Item(category="food", brand="PC", product="Crackers", source="receipt")])
     assert [i.product for i in merged.items] == ["Cookies", "Crackers"]
     assert "receipt" in merged.items[1].label()
+
+
+def test_impossible_or_future_purchase_dates_are_rejected(env):
+    inbox, run_dir = env
+    (inbox / "x.png").write_bytes(PNG)
+    rid = _stage(inbox, run_dir)["x.png"]["receipt_id"]
+    from pydantic import ValidationError
+    for bad in ("2026-13-45", "2999-01-01", "1999-12-31"):
+        with pytest.raises(ValidationError):
+            receipts.save(run_dir, rid, {"is_receipt": True, "purchase_date": bad,
+                                         "items": [{"category": "food", "product": "Milk"}]})
+    assert receipts.save(run_dir, rid, {"is_receipt": True, "purchase_date": "2026-10-02",
+                                        "items": [{"category": "food", "product": "Milk"}]})["purchase_date"] == "2026-10-02"
+
+
+def test_a_bad_stored_date_does_not_crash_and_keeps_the_item(env):
+    receipts.ITEMS.write_text(json.dumps([
+        {"category": "food", "brand": "PC", "product": "Cookies", "size": "", "purchased": "2026-13-45", "receipt_id": "a"},
+        {"category": "food", "brand": "PC", "product": "Crackers", "size": "", "purchased": "2026-11-15", "receipt_id": "a"}]))
+    items, expired = receipts.active_items(date(2026, 12, 3))
+    assert {i.product for i in items} == {"Cookies", "Crackers"} and expired == 0
+    assert "unreadable" in receipts.show(date(2026, 12, 3))

@@ -5,8 +5,9 @@ household:
   kids_under_3: true      # raises severity for infant products
 
 # Recalls in these categories are shown under "Worth knowing" even if they
-# aren't your exact product (urgent/high only, max 5).
-watch_categories: [infant_products, car_seats]
+# aren't your exact product (urgent/high only, max 5). Free text: write them
+# the way you'd say them; the assistant decides which recalls belong.
+watch_categories: [infant products, car seats, toys]
 
 items:
   - category: car_seat

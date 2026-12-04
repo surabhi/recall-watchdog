@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from recallwatch import config, facts, match, severity
-from recallwatch.schemas import Household, Item, Product, Recall, VehicleRow, Watchlist
+from recallwatch.schemas import Item, Recall
 from recallwatch.sources import hc
 
 FX = Path(__file__).parent / "fixtures"
@@ -20,50 +20,12 @@ def item(**kw):
     return i
 
 
-# ---------- prefilter ----------
-
-def test_brand_alias_and_product_words_make_a_candidate():
-    r = food_recall()
-    it = item(category="food", brand="PC", product="graham cookies")
-    reasons, code = match.candidate_reasons(it, r)
-    assert reasons and code is None
-
-
-def test_exact_upc_is_found_digits_only():
-    r = food_recall()
-    it = item(category="food", brand="Other", product="snack", upc="060383024840")
-    reasons, code = match.candidate_reasons(it, r)
-    assert code == "UPC 060383024840"
-
-
-def test_different_brand_and_product_is_not_a_candidate():
-    r = food_recall()
-    it = item(category="food", brand="Kraft", product="peanut butter")
-    assert match.candidate_reasons(it, r) == ([], None)
-
-
-def test_vehicle_make_model_year():
-    r = Recall(recall_id="TC-1", publisher="TC", group="vehicles", title="t", url="u",
-               vehicles=[VehicleRow(make="HONDA", model="CR-V", year=2021), VehicleRow(make="HONDA", model="CIVIC", year=2020)])
-    assert match.candidate_reasons(item(category="vehicle", make="Honda", model="CR-V", year=2021), r)[0]
-    assert not match.candidate_reasons(item(category="vehicle", make="Honda", model="CR-V", year=2019), r)[0]
-    assert not match.candidate_reasons(item(category="vehicle", make="Toyota", model="CR-V", year=2021), r)[0]
-
+# ---------- province flag (code fact, not matching) ----------
 
 def test_outside_province_flag():
     r = food_recall()  # Ontario, Quebec
     assert match.outside_province(r, "BC") is True
     assert match.outside_province(r, "ON") is False
-
-
-def test_build_pairs_uses_item_groups():
-    r = food_recall()
-    wl = Watchlist(household=Household(province="ON"), items=[
-        item(category="food", brand="President's Choice", product="graham cookies"),
-        item(category="toy", brand="President's Choice", product="graham cookies"),  # consumer group: no food recalls
-    ])
-    pairs = match.build_pairs(wl, [r])
-    assert len(pairs["food"]) == 1 and not pairs["consumer"]
 
 
 # ---------- severity floors ----------
@@ -122,3 +84,51 @@ def test_new_watchlist_items_get_full_window(tmp_path, monkeypatch):
     args = argparse.Namespace(since=None)
     assert main._since(args, date(2026, 12, 10), ["item-a"]) == date(2026, 11, 26)          # last run − 7 days
     assert main._since(args, date(2026, 12, 10), ["item-a", "item-b"]) == date(2026, 9, 11)  # new item → 90 days
+
+
+def test_fact_check_compares_whole_values_not_substrings():
+    r = Recall(recall_id="x", publisher="HC", group="consumer", title="Britax car seat",
+               url="https://recalls-rappels.canada.ca/en/a",
+               raw_text="Call 1-888-427-4829. Visit britax.com. UPC 0 60383 02484 0, lot 2027 AL 25 26210BE 67M1. "
+                        "Refund of $40. Recall date 2026-12-01.")
+    it = item(category="toy", brand="B", product="p")
+    rejected = ["lot 2484",                   # part of the UPC
+                "code 4840",                  # spans two digit groups
+                "see https://x.com/refund",   # tail of britax.com
+                "Refund of $25",              # 2-digit amount
+                "call 888-427-4828"]
+    accepted = ["Refund of $40", "Call (888) 427-4829", "UPC 0 60383 02484 0", "UPC 060383024840",
+                "code 2027 AL 25 26210BE 67M1", "www.britax.com/help", "support.britax.com",
+                "recalled December 1, 2026", "https://recalls-rappels.canada.ca/en/other"]
+    for text in rejected:
+        assert facts.check(text, [r], it), text
+    for text in accepted:
+        assert facts.check(text, [r], it) == [], text
+
+
+def test_province_accepts_codes_and_names_and_rejects_typos():
+    import pytest
+    from recallwatch.schemas import Household
+    for value, code in (("on", "ON"), ("Ontario", "ON"), ("british columbia", "BC"), ("PEI", "PE"),
+                        ("Québec", "QC"), (True, "ON"), ("", "")):
+        assert Household(province=value).province == code
+    for bad in ("OM", "Ontari", "USA"):
+        with pytest.raises(ValueError):
+            Household(province=bad)
+
+
+def test_booster_seats_are_treated_like_car_seats():
+    # Review H1: the vehicle severity floor must catch booster seats. (Whether a recall belongs to a
+    # watched category like "car seats" is now the matcher's judgment, not a keyword filter.)
+    base = dict(publisher="TC", group="vehicles", url="u", last_updated="2026-12-01")
+    booster = severity.apply(Recall(recall_id="HC-1", title="Transport Canada Recall - 2026600 - GRACO",
+                                    category="Booster Seat", **base))
+    combined = severity.apply(Recall(recall_id="HC-2", title="Transport Canada Recall - 2026601 - EVENFLO",
+                                     category="Booster Seat - Child Car Seat", **base))
+    titled = severity.apply(Recall(recall_id="HC-3", title="Graco TurboBooster booster seats recalled",
+                                   category="", **base))
+    truck = severity.apply(Recall(recall_id="TC-4", title="Transport Canada recall 4 - FORD (Seats)",
+                                  category="Truck", system="Seats", **base))
+    for r in (booster, combined, titled):
+        assert r.severity_floor == "urgent", r.recall_id
+    assert truck.severity_floor != "urgent"           # a vehicle's own seats aren't a child seat

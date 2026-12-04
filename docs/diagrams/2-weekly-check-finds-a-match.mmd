@@ -1,0 +1,28 @@
+sequenceDiagram
+    autonumber
+    actor You
+    participant RW as recallwatch (code)
+    participant Matcher as recall-matcher
+    participant Dir as recall-director
+    participant Risk as risk-analyst
+    participant Writer as action-writer
+    participant Mac as Report + notification
+
+    You->>RW: recallwatch
+    RW->>RW: download, severity floors, compact recall list
+    RW->>Matcher: every item x every new recall
+    Matcher->>RW: save match: your PC cookies = recall HC-83033,<br/>verdict likely, word-for-word quote
+    RW->>RW: quote really in the recall? item and recall real?
+    RW->>RW: number the pair, flag sold outside your province
+    RW->>Dir: 1 match, N worth-knowing candidates
+    Dir->>Risk: start risk-analyst
+    Risk->>RW: get_matches, then save severity (never below the code floor)
+    RW-->>Risk: ok, or errors to fix
+    Dir->>Writer: start action-writer
+    Writer->>RW: get_risk, then save what is wrong, how to check, what to do
+    RW->>RW: fact check: every phone, link, code from the recall,<br/>medicines start with talk to your pharmacist
+    RW-->>Writer: ok, or errors to fix
+    Dir-->>RW: both stages saved
+    RW->>RW: record the match as reported and still open
+    RW->>Mac: card per match, sorted by severity, official link
+    Mac-->>You: notification (sound if urgent)

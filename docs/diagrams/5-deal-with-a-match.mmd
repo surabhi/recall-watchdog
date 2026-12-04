@@ -1,0 +1,20 @@
+sequenceDiagram
+    autonumber
+    actor You
+    participant Report as output/latest.md
+    participant RW as recallwatch (code)
+    participant Open as data/open_matches.json
+
+    Report-->>You: card: what is wrong, is mine affected, what to do now
+    You->>You: check the label, return it, or book the dealer repair
+    You->>RW: recallwatch open
+    RW->>Open: read undismissed matches
+    RW-->>You: each match with its dismiss command
+    You->>RW: recallwatch dismiss HC-83033 item-1a2b3c4d
+    RW->>Open: remove it
+    Note over RW,Open: seen.json still knows it was reported
+    You->>RW: later runs
+    RW-->>You: no longer under Still open
+    opt the agency updates that recall
+        RW-->>You: shown again as an updated recall
+    end

@@ -10,6 +10,14 @@ Sources: {% for name, ok in meta.sources_ok.items() %}{{ "✅" if ok else "⚠�
 
 > ⚠️ **{{ name }} couldn't be checked this time.** This report does NOT mean there were no {{ name }} recalls. The same dates will be checked again on the next run.
 {% endfor %}
+{% if meta.matching_failed %}
+
+> ⚠️ **The recall check couldn't finish this time.** This report does NOT mean none of your items were recalled. Everything will be checked again on the next run.
+{% endif %}
+{% if any_fallback %}
+
+> ⚠️ **The assistant couldn't finish writing some entries.** Entries marked ⚠️ were written by code straight from the recall: open the official notice for details. They'll be checked again on the next run.
+{% endif %}
 {% if meta.details_unavailable %}
 
 > ℹ️ {{ meta.details_unavailable }} recall page(s) couldn't be read in full; they were checked using their summary only.
@@ -23,6 +31,10 @@ Sources: {% for name, ok in meta.sources_ok.items() %}{{ "✅" if ok else "⚠�
 
 ## {{ e.icon }} {{ e.severity_label }} — {{ e.headline }}
 **Your item:** {{ e.item_label }} · {{ e.confidence }}{% if e.updated %} · 🔄 Updated recall{% endif %}
+
+{% if e.fallback %}> ⚠️ Written by code from the recall text (the assistant couldn't finish this entry).
+
+{% endif %}
 
 
 {% if e.outside_province %}> 📍 This recall lists distribution outside your province ({{ e.provinces }}). Check your label anyway — products travel.
@@ -50,7 +62,7 @@ Sources: {% for name, ok in meta.sources_ok.items() %}{{ "✅" if ok else "⚠�
 <details><summary>Why we think this matches</summary>
 
 {% for v in e.verdicts %}
-- **{{ v.verdict_label }}**{% if v.code_verified %} (code found your {{ v.code_found }} in the recall){% endif %}{% if v.overridden %} — set by code, not the agent{% endif %}: {{ v.reason }}
+- **{{ v.verdict_label }}**: {{ v.reason }}
 {% if v.evidence_quote %}  > "{{ v.evidence_quote }}"
 {% endif %}
 {% endfor %}
@@ -58,8 +70,28 @@ Sources: {% for name, ok in meta.sources_ok.items() %}{{ "✅" if ok else "⚠�
 
 </details>
 {% endfor %}
-{% else %}
-✅ **No recalls matched your {{ meta.items_checked }} items.** We checked {{ meta.recall_count }} recalls from {{ meta.sources_ok.keys() | join(", ") }}{% if meta.already_checked_pairs_skipped %} ({{ meta.already_checked_pairs_skipped }} possible matches were already checked on an earlier run and haven't changed){% endif %}.
+{% elif not meta.matching_failed %}
+✅ **No new recalls matched your {{ meta.items_checked }} items.** {{ meta.recall_count }} recalls from {{ meta.sources_ok.keys() | join(", ") }} are in the window; {{ meta.recalls_to_match }} new or updated ones were checked{% if meta.already_checked_recalls_skipped %} ({{ meta.already_checked_recalls_skipped }} were already checked on an earlier run){% endif %}{% if meta.already_checked_pairs_skipped %}, and {{ meta.already_checked_pairs_skipped }} match(es) were already reported earlier{% endif %}.
+{% endif %}
+{% if still_open %}
+
+---
+
+## 📌 Still open (reported earlier)
+These were reported on an earlier run and haven't been dismissed. When you've dealt with one, run the `dismiss` command shown.
+{% for o in still_open %}
+- {{ o.icon }} **{{ o.headline }}**: {{ o.item_label }} · first reported {{ o.first_reported }} · [Official notice]({{ o.url }}) · `recallwatch dismiss {{ o.recall_id }} {{ o.item_id }}`
+{% endfor %}
+{% endif %}
+{% if ruled_out %}
+
+<details><summary>Looked at and ruled out ({{ ruled_out | length }}): similar recalls the assistant decided aren't your item</summary>
+
+{% for o in ruled_out %}
+- **{{ o.item_label }}** vs [{{ o.title[:90] }}]({{ o.url }}): {{ o.reason }}
+{% endfor %}
+
+</details>
 {% endif %}
 {% if worth %}
 
@@ -67,7 +99,7 @@ Sources: {% for name, ok in meta.sources_ok.items() %}{{ "✅" if ok else "⚠�
 
 ## Worth knowing (your watched categories)
 {% for w in worth %}
-- {{ w.icon }} **{{ w.headline }}** — {{ w.summary }} [Official notice]({{ w.url }})
+- {{ w.icon }} **{{ w.headline }}**{% if w.category %} _({{ w.category }})_{% endif %} — {{ w.summary }} [Official notice]({{ w.url }})
 {% endfor %}
 {% endif %}
 

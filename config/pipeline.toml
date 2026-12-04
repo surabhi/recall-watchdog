@@ -7,7 +7,8 @@ seconds_between_pages = 1.0
 index_max_age_hours = 6
 
 [agents]
-model = "sonnet"            # director and all subagents (set per agent in .claude/agents/*.md)
+# Each agent's model is set in ONE place: the `model:` line of .claude/agents/<agent>.md
+# (e.g. change recall-matcher.md to `model: haiku` to try Haiku for matching).
 max_budget_usd = 2.0
 timeout_minutes = 25
 

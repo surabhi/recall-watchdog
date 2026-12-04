@@ -1,8 +1,9 @@
 """Stage logic behind the MCP tools: what agents read, and the checks on what they save.
 
-Everything an agent saves is validated here; errors are returned to the agent so it
-can fix them. Code-side rules (code-verified matches, severity floors, fact checks,
-the medicine rule) are enforced here, not left to the model.
+Reads: recall_details (matcher), get_matches (risk-analyst), get_risk (action-writer). Saves: save_stage
+routes "matches" / "risk" / "report" to a validator; errors go back to the agent to fix and retry.
+Code-side rules live here, not in prompts: word-for-word evidence, severity floors, no dropped match,
+fact checks on phones/links/numbers, and the medicine rule. validate_stage is the director's gate.
 """
 
 from __future__ import annotations
@@ -14,16 +15,30 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from . import config, facts
-from .schemas import (GROUPS, SEV_RANK, Item, MatchesStage, Pair, Recall, ReportStage,
-                      RiskStage, Watchlist)
+from .schemas import (SEV_RANK, AgentMatchesStage, Item, Pair, Recall, ReportStage,
+                      RiskStage, Watchlist, normalize_category)
 
 
+# WHAT: Normalize curly quotes, dashes and whitespace, and lower-case.
+# WHY:  The "word-for-word evidence quote" check must not fail just because the model typed ' instead
+#       of ’ or collapsed spaces; the words themselves must still match.
+# WHO CALLS: Run.quote_source (the recall side) and _save_matches (the quote side), so both are compared
+#       in the same normal form.
 def _norm_ws(s: str) -> str:
     s = s.replace("’", "'").replace("“", '"').replace("”", '"').replace("–", "-").replace("—", "-")
     return re.sub(r"\s+", " ", s).strip().lower()
 
 
+# WHAT: In-memory view of one run folder: recalls, the ids in this run's matching catalog, matched
+#       pairs (empty until pipeline.finish_matching runs), watchlist items, worth-knowing ids, and the
+#       stage files the agents have saved.
+# WHY:  Every MCP tool works from the same frozen run snapshot written by pipeline.prepare. Recalls and
+#       the watchlist are re-validated through Pydantic on load, so a hand-edited run folder fails early.
+# WHO CALLS: mcp_server._run (cached per server process) and main.cmd_run (for validate_stage checks).
 class Run:
+    # WHAT: Load and validate every run-folder file once (catalog_ids.json is optional for older runs).
+    # WHY:  Tools then answer from memory; see mcp_server._cache for why reloading per call was too slow.
+    # WHO CALLS: Run(...) in mcp_server._run and main.cmd_run.
     def __init__(self, run_dir: Path):
         self.dir = Path(run_dir)
         self.recalls = {r["recall_id"]: Recall.model_validate(r)
@@ -35,22 +50,36 @@ class Run:
         self.watchlist = Watchlist.model_validate_json((self.dir / "watchlist.json").read_text())
         self.items = {i.item_id: i for i in self.watchlist.items}
         self.worth_ids: list[str] = json.loads((self.dir / "worth_candidates.json").read_text())
+        cat = self.dir / "catalog_ids.json"
+        self.catalog_ids: set[str] = set(json.loads(cat.read_text())) if cat.exists() else set()
 
     # ---------- files ----------
+    # WHAT: Path of runs/<run>/<stage>.json.
+    # WHY:  Stage files are the typed hand-offs between agents (and the audit record); one naming rule.
+    # WHO CALLS: load, write.
     def path(self, stage: str) -> Path:
         return self.dir / f"{stage}.json"
 
+    # WHAT: A stage file as a dict, or None if it hasn't been saved (a failed save never writes it).
+    # WHY:  Stage files are always read fresh (never cached), so a re-save mid-run is seen immediately.
+    # WHO CALLS: get_matches, get_risk, watched_tags, _all_verdicts, _save_report, validate_stage.
     def load(self, stage: str) -> dict | None:
         p = self.path(stage)
         return json.loads(p.read_text()) if p.exists() else None
 
+    # WHAT: Write a stage file (pretty JSON, non-ASCII kept readable).
+    # WHY:  Only called after validation passed, so a file on disk is always a valid stage.
+    # WHO CALLS: _save_matches, _save_risk, _save_report.
     def write(self, stage: str, data: dict) -> None:
         self.path(stage).write_text(json.dumps(data, indent=2, ensure_ascii=False))
 
     # ---------- helpers ----------
-    def group_pairs(self, group: str) -> list[Pair]:
-        return [p for p in self.pairs.values() if p.group == group]
-
+    # WHAT: The trimmed recall dict an agent sees. Long fields are capped; vehicle rows are filtered
+    #       to the item's make; detail=True adds phone numbers and the full text for the writer.
+    # WHY:  Keeps tool outputs under Claude Code's size limit (larger results are moved to a file the
+    #       agents can't read) while keeping the fields needed to judge and to quote. Phones and full text
+    #       go only to the writer, since only its output is fact-checked against them.
+    # WHO CALLS: recall_details (matcher), get_risk (action-writer, detail=True).
     def recall_view(self, r: Recall, item: Item | None = None, detail: bool = False) -> dict:
         vehicles = r.vehicles
         if item and item.category == "vehicle":
@@ -72,13 +101,24 @@ class Run:
             view["full_text"] = r.raw_text[:5000]
         return view
 
+    # WHAT: The item fields an agent sees (non-default fields plus a label).
+    # WHY:  Agents only see items that were paired with a recall, never the whole watchlist file. The label
+    #       gives them one human-readable name to use in the report.
+    # WHO CALLS: get_matches, get_risk.
     def item_view(self, item: Item) -> dict:
         d = item.model_dump(exclude_defaults=True)
         d["label"] = item.label()
         return d
 
+    # WHAT: All recall text an evidence quote may come from, normalized. It covers every field in the
+    #       matcher's catalog (title, brands, products, vehicle make + model, affected text) plus full text.
+    # WHY:  Lets code verify that the matcher's quote really appears in the recall (no paraphrase or
+    #       invented evidence).
+    # REVIEW(M4): includes the whole page text (boilerplate too), so a generic phrase passes. The matcher
+    #       prompt asks for title/brands/products/vehicles/affected_text only; check against those.
+    # WHO CALLS: _save_matches, once per match.
     def quote_source(self, r: Recall) -> str:
-        bits = [r.title, r.raw_text, r.affected_text, r.issue, r.what_to_do]
+        bits = [r.title, *r.brands, r.raw_text, r.affected_text, r.issue, r.what_to_do]
         for p in r.products:
             bits += [p.brand, p.name, p.size, *p.upcs, *p.models, *p.codes]
         bits += [f"{v.year} {v.make} {v.model}" for v in r.vehicles]
@@ -87,64 +127,60 @@ class Run:
 
 # ---------------- reads for agents ----------------
 
-PAGE_CHAR_BUDGET = 20_000   # larger tool results are moved to a file the agents can't read
+# WHAT: Character budget for one recall_details result.
+# WHY:  Claude Code moves tool results of about 60 KB or more to a file; agents without Read could
+#       never see them. 20k characters leaves a wide margin.
+DETAILS_CHAR_BUDGET = 20_000
 
 
-def find_candidates(run: Run, group: str, page: int = 1) -> dict:
-    """Pairs reference items and recalls by id; each recall's text is sent once per page.
-    Large groups are split into pages that fit the tool-output limit."""
-    if group not in GROUPS:
-        return {"error": f"group must be one of {GROUPS}"}
-    pairs = run.group_pairs(group)
-    pages: list[list[Pair]] = [[]]
-    size = 0
-    seen_recalls: set[str] = set()
-    for p in pairs:
-        cost = 400 + (0 if p.recall_id in seen_recalls else
-                      len(json.dumps(run.recall_view(run.recalls[p.recall_id], run.items[p.item_id]))))
-        if pages[-1] and size + cost > PAGE_CHAR_BUDGET:
-            pages.append([])
-            size, seen_recalls = 0, set()
-            cost = 400 + len(json.dumps(run.recall_view(run.recalls[p.recall_id], run.items[p.item_id])))
-        pages[-1].append(p)
-        seen_recalls.add(p.recall_id)
+# WHAT: Full details (issue, what to do, all affected products, vehicles, text excerpt) for recalls the
+#       matcher asks about, up to the size budget; ids that didn't fit are returned in `not_included`.
+# WHY:  The matcher's catalog is compact. When a recall is limited by details that aren't in the catalog
+#       ("only the 2.0L engine", "best before 2027 AL 25"), the matcher can read the details before deciding.
+#       The first recall is always included even if it alone exceeds the budget; unknown ids are reported,
+#       not raised, so a typo is something the agent can correct.
+# WHO CALLS: mcp_server.recall_details (the recall-matcher's tool).
+def recall_details(run: Run, recall_ids: list[str]) -> dict:
+    out, size, not_included, unknown = {}, 0, [], []
+    for rid in recall_ids:
+        r = run.recalls.get(rid)
+        if r is None:
+            unknown.append(rid)
+            continue
+        view = run.recall_view(r)
+        cost = len(json.dumps(view, ensure_ascii=False))
+        if out and size + cost > DETAILS_CHAR_BUDGET:
+            not_included.append(rid)
+            continue
+        out[rid] = view
         size += cost
-    page = max(1, min(page, len(pages)))
-    chunk = pages[page - 1]
-    items = {p.item_id: run.item_view(run.items[p.item_id]) for p in chunk}
-    recalls = {p.recall_id: run.recall_view(run.recalls[p.recall_id], run.items[p.item_id]) for p in chunk}
-    return {
-        "group": group, "household_province": run.watchlist.household.province,
-        "page": page, "pages": len(pages), "next_page": page + 1 if page < len(pages) else None,
-        "total_pairs": len(pairs),
-        "pairs": [{"pair_id": p.pair_id, "item_id": p.item_id, "recall_id": p.recall_id,
-                   "why_code_flagged_it": p.why_candidate, "exact_code_found_by_code": p.code_found,
-                   "sold_outside_your_province": p.outside_province} for p in chunk],
-        "items": items, "recalls": recalls,
-    }
+    return {"recalls": out, "not_included": not_included, "unknown_ids": unknown}
 
 
+# WHAT: The risk-analyst's input: every match (confirmed/likely/check_label), with its recall's code
+#       severity floor, plus the worth-knowing candidates and household facts.
+# WHY:  The analyst sees the floor up front, so it raises severity from the floor and never sets it below.
+#       Worth-knowing candidates come with the matcher's watched category and reason, and the report limit,
+#       so the analyst can pick the most relevant ones.
+# WHO CALLS: mcp_server.get_matches (the risk-analyst's tool).
 def get_matches(run: Run) -> dict:
     matches = []
-    for g in GROUPS:
-        stage = run.load(f"matches_{g}")
-        if not stage:
-            continue
-        for v in stage["verdicts"]:
-            if v["verdict"] == "no_match":
-                continue
-            p = run.pairs[v["pair_id"]]
-            r = run.recalls[p.recall_id]
-            matches.append({
-                "pair_id": p.pair_id, "verdict": v["verdict"], "code_verified": v["code_verified"],
-                "reason": v["reason"], "your_item": run.item_view(run.items[p.item_id]),
-                "recall_id": r.recall_id, "recall_title": r.title, "category": r.category,
-                "official_class": r.official_class, "issue": r.issue[:600],
-                "severity_floor": r.severity_floor, "floor_reason": r.floor_reason,
-                "last_updated": r.last_updated,
-            })
+    for v in (run.load("matches") or {}).get("verdicts", []):
+        p = run.pairs[v["pair_id"]]
+        r = run.recalls[p.recall_id]
+        matches.append({
+            "pair_id": p.pair_id, "verdict": v["verdict"], "updated_since_last_report": p.updated,
+            "reason": v["reason"], "your_item": run.item_view(run.items[p.item_id]),
+            "recall_id": r.recall_id, "recall_title": r.title, "category": r.category,
+            "official_class": r.official_class, "issue": r.issue[:600],
+            "severity_floor": r.severity_floor, "floor_reason": r.floor_reason,
+            "last_updated": r.last_updated,
+        })
+    tags = watched_tags(run)
     worth = [{
         "recall_id": r.recall_id, "title": r.title, "category": r.category,
+        "watched_category": tags.get(r.recall_id, {}).get("category"),
+        "why_in_category": tags.get(r.recall_id, {}).get("reason"),
         "severity_floor": r.severity_floor, "floor_reason": r.floor_reason, "issue": r.issue[:300],
     } for r in (run.recalls[i] for i in run.worth_ids)]
     return {"household": run.watchlist.household.model_dump(), "watch_categories": run.watchlist.watch_categories,
@@ -152,6 +188,12 @@ def get_matches(run: Run) -> dict:
             "max_worth_knowing": config.settings()["report"]["max_worth_knowing"]}
 
 
+# WHAT: The action-writer's input: each risk entry with its item, verdicts, full recall details and
+#       whether the medicine rule applies.
+# WHY:  Gives the writer every fact it may use (phones, codes, text) and tells it when the
+#       pharmacist/doctor first step is required. Its shape mirrors what _save_report checks, so the writer
+#       sees exactly the facts it will be checked against.
+# WHO CALLS: mcp_server.get_risk (the action-writer's tool).
 def get_risk(run: Run) -> dict:
     risk = run.load("risk")
     if not risk:
@@ -165,7 +207,7 @@ def get_risk(run: Run) -> dict:
         entries.append({
             "entry_id": e["entry_id"], "severity": e["severity"], "severity_reason": e["severity_reason"],
             "your_item": run.item_view(item),
-            "verdicts": [{k: verdicts[p.pair_id][k] for k in ("verdict", "code_verified", "evidence_quote", "reason")}
+            "verdicts": [{k: verdicts[p.pair_id][k] for k in ("verdict", "evidence_quote", "reason")}
                          | {"sold_outside_your_province": p.outside_province} for p in pairs],
             "recalls": [run.recall_view(r, item, detail=True) for r in recalls],
             "medicine_rule_applies": facts.is_medicine(recalls, item),
@@ -175,75 +217,110 @@ def get_risk(run: Run) -> dict:
     return {"entries": entries, "worth_knowing": worth, "medicine_first_step": config.MEDICINE_STEP}
 
 
+# WHAT: recall_id -> the matcher's watched-category tag ({recall_id, category, reason}).
+# WHY:  The risk-analyst and the report show which watched category a worth-knowing recall is in. Read
+#       from the matcher's raw save, since pipeline.finish_matching keeps only the recall ids.
+# WHO CALLS: get_matches.
+def watched_tags(run: Run) -> dict[str, dict]:
+    return {w["recall_id"]: w for w in (run.load("matches_agent") or {}).get("worth_knowing", [])}
+
+
+# WHAT: pair_id -> verdict, from matches.json (written by pipeline.finish_matching).
+# WHY:  The set of current matches is what the risk stage must cover exactly, and what get_risk shows.
+# WHO CALLS: get_risk, _save_risk, validate_stage.
 def _all_verdicts(run: Run) -> dict[str, dict]:
-    out = {}
-    for g in GROUPS:
-        stage = run.load(f"matches_{g}")
-        for v in (stage or {}).get("verdicts", []):
-            out[v["pair_id"]] = v
-    return out
+    return {v["pair_id"]: v for v in (run.load("matches") or {}).get("verdicts", [])}
 
 
 # ---------------- saves (validated) ----------------
 
+# WHAT: Route a save to its stage validator and turn Pydantic errors into short, fixable messages.
+# WHY:  One write path for every worker agent; errors go back to the agent so it can fix them and retry.
+#       Each error is "field.path: message", which agents fix reliably; an unknown stage name is an error too.
+# WHO CALLS: mcp_server.save_stage (matcher, risk-analyst and action-writer).
 def save_stage(run: Run, stage: str, data: dict) -> dict:
     try:
-        if stage.startswith("matches_"):
-            return _save_matches(run, stage.removeprefix("matches_"), data)
+        if stage == "matches":
+            return _save_matches(run, data)
         if stage == "risk":
             return _save_risk(run, data)
         if stage == "report":
             return _save_report(run, data)
     except ValidationError as exc:
         return {"ok": False, "errors": [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()]}
-    return {"ok": False, "errors": [f"unknown stage {stage!r}; use matches_<group>, risk or report"]}
+    return {"ok": False, "errors": [f"unknown stage {stage!r}; use matches, risk or report"]}
 
 
-def _save_matches(run: Run, group: str, data: dict) -> dict:
-    data = {**data, "group": group}
-    stage = MatchesStage.model_validate(data)
-    expected = {p.pair_id for p in run.group_pairs(group)}
-    got = [v.pair_id for v in stage.verdicts]
+# WHAT: Validate the recall-matcher's output: every item_id is one of the household's items, every
+#       recall_id is in this run's catalog, no (item, recall) pair is listed twice (or both matched and ruled
+#       out), every evidence quote appears word for word in that recall, and every watched-category tag
+#       names one of the household's watch_categories. Saved as matches_agent.json; pipeline.finish_matching
+#       turns it into pairs after the call.
+# WHY:  Matching is done entirely by the model, so code checks that every match points at real data and
+#       is grounded in the recall's own words (no invented evidence). Errors go back to the agent to fix.
+#       All errors are collected in one pass (not first-error-only), so one retry can fix them all.
+# WHO CALLS: save_stage, for stage "matches".
+def _save_matches(run: Run, data: dict) -> dict:
+    stage = AgentMatchesStage.model_validate(data)
     errors = []
-    if missing := expected - set(got):
-        errors.append(f"missing verdicts for: {sorted(missing)}")
-    if unknown := set(got) - expected:
-        errors.append(f"unknown pair ids: {sorted(unknown)}")
-    if len(got) != len(set(got)):
-        errors.append("each pair needs exactly one verdict")
-    for v in stage.verdicts:
-        if v.pair_id not in expected:
+    seen: set[tuple[str, str]] = set()
+    for n, m in enumerate(stage.matches):
+        where = f"matches[{n}] ({m.item_id} × {m.recall_id})"
+        if m.item_id not in run.items:
+            errors.append(f"{where}: unknown item_id")
+        if m.recall_id not in run.catalog_ids:
+            errors.append(f"{where}: recall_id is not in this run's recall list")
             continue
-        r = run.recalls[run.pairs[v.pair_id].recall_id]
-        if v.verdict != "no_match":
-            if not v.evidence_quote:
-                errors.append(f"{v.pair_id}: evidence_quote is required for '{v.verdict}'")
-            elif _norm_ws(v.evidence_quote).strip(" .\"'") not in run.quote_source(r):
-                errors.append(f"{v.pair_id}: evidence_quote is not word-for-word in the recall text")
+        if (m.item_id, m.recall_id) in seen:
+            errors.append(f"{where}: listed twice; give each item+recall pair once")
+        seen.add((m.item_id, m.recall_id))
+        if _norm_ws(m.evidence_quote).strip(" .\"'") not in run.quote_source(run.recalls[m.recall_id]):
+            errors.append(f"{where}: evidence_quote is not word-for-word in the recall text")
+    # Watched-category tags: the category is the matcher's judgment; code checks it is one the household
+    # actually watches (case and "_" ignored) and that the recall is real. Severity is filtered later.
+    watched = {c.lower(): c for c in run.watchlist.watch_categories}
+    tagged: set[str] = set()
+    for n, w in enumerate(stage.worth_knowing):
+        where = f"worth_knowing[{n}] ({w.recall_id})"
+        if not watched:
+            errors.append(f"{where}: the household watches no categories; save an empty worth_knowing list")
+            break
+        if w.recall_id not in run.catalog_ids:
+            errors.append(f"{where}: recall_id is not in this run's recall list")
+        elif w.recall_id in tagged:
+            errors.append(f"{where}: listed twice; give each recall once")
+        tagged.add(w.recall_id)
+        cat = normalize_category(w.category)
+        if cat.lower() not in watched:
+            errors.append(f"{where}: category {w.category!r} is not one of the watched categories: "
+                          f"{sorted(watched.values())}")
+        else:
+            w.category = watched[cat.lower()]   # store the household's own spelling
+    for n, o in enumerate(stage.ruled_out):
+        where = f"ruled_out[{n}] ({o.item_id} × {o.recall_id})"
+        if o.item_id not in run.items or o.recall_id not in run.catalog_ids:
+            errors.append(f"{where}: unknown item_id or recall_id")
+        elif (o.item_id, o.recall_id) in seen:
+            errors.append(f"{where}: also listed as a match; keep it in one list")
     if errors:
         return {"ok": False, "errors": errors}
-
-    notes = []
-    for v in stage.verdicts:
-        p = run.pairs[v.pair_id]
-        if p.code_found:
-            if v.verdict == "no_match":
-                v.verdict, v.overridden = "check_label", True
-                notes.append(f"{v.pair_id}: code found '{p.code_found}' in the recall, so it's shown as check_label")
-            else:
-                if v.verdict != "confirmed":
-                    v.overridden = True
-                v.verdict, v.code_verified = "confirmed", True
-    run.write(f"matches_{group}", stage.model_dump())
-    return {"ok": True, "saved": f"matches_{group}", "code_overrides": notes,
-            "counts": {k: sum(v.verdict == k for v in stage.verdicts)
-                       for k in ("confirmed", "likely", "check_label", "no_match")}}
+    run.write("matches_agent", stage.model_dump())
+    return {"ok": True, "saved": "matches", "matches": len(stage.matches), "ruled_out": len(stage.ruled_out),
+            "worth_knowing": len(stage.worth_knowing),
+            "counts": {k: sum(m.verdict == k for m in stage.matches) for k in ("confirmed", "likely", "check_label")}}
 
 
+# WHAT: Validate the risk stage: every match is in exactly one entry, each entry is about one item,
+#       entry ids are unique, severity is at least the highest code floor of the entry's recalls, and
+#       worth-knowing picks are real candidates within the limit and not below their floor.
+# WHY:  The "severity can be raised, never lowered" rule and "no match silently dropped" are enforced in
+#       code, whatever the model writes. One item per entry keeps each report card about one thing the
+#       household owns (several recalls for one item may share an entry).
+# WHO CALLS: save_stage, for stage "risk".
 def _save_risk(run: Run, data: dict) -> dict:
     stage = RiskStage.model_validate(data)
     verdicts = _all_verdicts(run)
-    required = {pid for pid, v in verdicts.items() if v["verdict"] != "no_match"}
+    required = set(verdicts)
     errors = []
     covered: list[str] = []
     ids = [e.entry_id for e in stage.entries]
@@ -252,7 +329,7 @@ def _save_risk(run: Run, data: dict) -> dict:
     for e in stage.entries:
         for pid in e.pair_ids:
             if pid not in required:
-                errors.append(f"{e.entry_id}: {pid} is not a match (unknown or no_match)")
+                errors.append(f"{e.entry_id}: {pid} is not a match")
         covered += e.pair_ids
         valid = [pid for pid in e.pair_ids if pid in run.pairs]
         if len({run.pairs[pid].item_id for pid in valid}) > 1:
@@ -279,11 +356,22 @@ def _save_risk(run: Run, data: dict) -> dict:
     return {"ok": True, "saved": "risk", "entries": len(stage.entries), "worth_knowing": len(stage.worth_knowing)}
 
 
+# WHAT: All of a report entry's text, joined for fact checking.
+# WHY:  Every user-facing field is checked, including the phone and URL fields, in one fact-check pass.
+# WHO CALLS: _save_report, once per report entry.
 def _entry_text(e) -> str:
     return " ".join([e.headline, e.whats_wrong, e.is_mine_affected, " ".join(e.what_to_do_now), e.remedy,
                      e.contact_phone or "", e.contact_url or ""])
 
 
+# WHAT: Validate the report stage: exactly one entry per risk entry; phones, links and numbers must come
+#       from the recall or the item (facts.check); a medicine entry must start with MEDICINE_STEP and may
+#       not add a stop/discard instruction the recall doesn't give (facts.unsupported_stop_phrases); one
+#       worth-knowing note per picked recall, also fact-checked.
+# WHY:  The highest-stakes output (what the user does next) can't contain invented contacts or codes,
+#       and can never tell someone to stop a medicine on their own. Requires a saved risk stage, since report
+#       entries are keyed by its entry ids.
+# WHO CALLS: save_stage, for stage "report".
 def _save_report(run: Run, data: dict) -> dict:
     stage = ReportStage.model_validate(data)
     risk = run.load("risk")
@@ -301,8 +389,14 @@ def _save_report(run: Run, data: dict) -> dict:
         item = run.items[pairs[0].item_id]
         recalls = [run.recalls[p.recall_id] for p in pairs]
         errors += [f"{e.entry_id}: {msg}" for msg in facts.check(_entry_text(e), recalls, item)]
-        if facts.is_medicine(recalls, item) and e.what_to_do_now[0].strip() != config.MEDICINE_STEP:
-            errors.append(f"{e.entry_id}: the first 'what_to_do_now' step must be exactly: {config.MEDICINE_STEP!r}")
+        if facts.is_medicine(recalls, item):
+            if e.what_to_do_now[0].strip() != config.MEDICINE_STEP:
+                errors.append(f"{e.entry_id}: the first 'what_to_do_now' step must be exactly: {config.MEDICINE_STEP!r}")
+            # Everything except the required first step (which itself says "before you stop taking it").
+            rest = " ".join([e.headline, e.whats_wrong, e.is_mine_affected, *e.what_to_do_now[1:], e.remedy])
+            for phrase in facts.unsupported_stop_phrases(rest, recalls):
+                errors.append(f"{e.entry_id}: this is a medicine, so don't write {phrase!r} unless the recall says it; "
+                              "the first step already sends them to a pharmacist or doctor")
     wk_ids = {w["recall_id"] for w in risk.get("worth_knowing", [])}
     if {w.recall_id for w in stage.worth_knowing} != wk_ids:
         errors.append(f"write one worth_knowing note for each of: {sorted(wk_ids)}")
@@ -318,12 +412,29 @@ def _save_report(run: Run, data: dict) -> dict:
 
 # ---------------- director check ----------------
 
+# WHAT: Is a stage saved and still consistent with the stages before it? "matches" = the matcher's save;
+#       "risk" must cover exactly the current matches; "report" must have one entry per current risk entry
+#       and one note per worth-knowing pick.
+# WHY:  The director's gate, and main.cmd_run's completeness check. A file existing isn't enough: if risk
+#       is saved again after the report, the report is stale, and the user must not get a report whose
+#       entries don't match its matches (the renderer still adds fallback cards as a safety net).
+# WHO CALLS: mcp_server.validate_stage (the recall-director, between subagents) and main.cmd_run (after
+#       the matcher, and for "risk"/"report" after the director).
 def validate_stage(run: Run, stage: str) -> dict:
-    if stage == "matches":
-        groups = [g for g in GROUPS if run.group_pairs(g)]
-        missing = [g for g in groups if not run.path(f"matches_{g}").exists()]
-        return {"ok": not missing, "groups_with_candidates": groups, "missing": missing}
-    if stage in ("risk", "report"):
-        ok = run.path(stage).exists()
-        return {"ok": ok, "errors": [] if ok else [f"{stage} has not been saved (or failed validation)"]}
-    return {"ok": False, "errors": ["stage must be matches, risk or report"]}
+    files = {"matches": "matches_agent", "risk": "risk", "report": "report"}
+    if stage not in files:
+        return {"ok": False, "errors": ["stage must be matches, risk or report"]}
+    data = run.load(files[stage])
+    if data is None:
+        return {"ok": False, "errors": [f"{stage} has not been saved (or failed validation)"]}
+    errors = []
+    if stage == "risk":
+        in_risk = {pid for e in data["entries"] for pid in e["pair_ids"]}
+        if in_risk != set(_all_verdicts(run)):
+            errors.append("risk doesn't cover exactly the current matches; save the risk stage again")
+    if stage == "report":
+        risk = run.load("risk") or {"entries": [], "worth_knowing": []}
+        if {e["entry_id"] for e in data["entries"]} != {e["entry_id"] for e in risk["entries"]} or \
+                {w["recall_id"] for w in data.get("worth_knowing", [])} != {w["recall_id"] for w in risk.get("worth_knowing", [])}:
+            errors.append("report is out of date with the risk stage; save the report stage again")
+    return {"ok": not errors, "errors": errors}

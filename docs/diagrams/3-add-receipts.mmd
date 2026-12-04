@@ -1,0 +1,21 @@
+sequenceDiagram
+    autonumber
+    actor You
+    participant Folder as receipts/2026-11-20/
+    participant RW as recallwatch (code)
+    participant Reader as receipt-reader agent
+    participant Items as data/receipt_items.json
+
+    You->>Folder: drop Instacart screenshots (folder name = purchase date)
+    You->>RW: recallwatch (next run)
+    RW->>Folder: find new or changed purchase folders
+    RW->>RW: copy images to a private staging folder (HEIC to JPEG)
+    RW->>Reader: read only these staged images
+    Reader->>Reader: list each product once across overlapping screenshots
+    Reader->>RW: save_receipt: brand, product, size, category, store
+    RW->>RW: schema has no fields for name, address, payment, prices
+    RW->>Items: replace this folder's items, mark the purchase as read
+    RW->>RW: delete the staged copies
+    RW->>RW: add unexpired receipt items to your watchlist for this run
+    Note over RW,Items: food is checked 6 months, medicines 2 years, other items longer
+    RW->>RW: continue with the weekly check (use cases 1 and 2)

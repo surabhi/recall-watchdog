@@ -1,0 +1,27 @@
+sequenceDiagram
+    autonumber
+    actor You
+    participant RW as recallwatch (code)
+    participant Gov as Health Canada, CFIA,<br/>Transport Canada
+    participant Matcher as recall-matcher agent<br/>(one claude -p call)
+    participant Files as runs/ and data/
+    participant Mac as Report + notification
+
+    You->>RW: recallwatch (weekly)
+    RW->>Files: last successful run, recalls already checked
+    RW->>Gov: download recalls since last run minus 7 days
+    Gov-->>RW: recall index, new detail pages, vehicle CSVs
+    RW->>RW: severity floors, keep only new or updated recalls
+    alt nothing new since the last check
+        RW->>RW: skip the matcher (no Claude usage)
+    else new or updated recalls
+        RW->>Matcher: your items + compact list of new recalls
+        Matcher->>RW: save_stage matches = none, near misses, watched-category tags
+        RW->>RW: check the save, drop minor or already shown tags
+    end
+    opt a serious recall in a watched category
+        RW->>RW: director writes a Worth knowing note (see use case 2)
+    end
+    RW->>Files: record checked recall versions and last success<br/>(only if every source downloaded)
+    RW->>Mac: No new recalls matched your N items + anything still open
+    Mac-->>You: quiet notification

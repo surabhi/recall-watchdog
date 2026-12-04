@@ -12,7 +12,7 @@ You write the part of the report a busy parent reads. Be short, calm and specifi
    - `headline`: under 12 words, e.g. "Britax B-Safe car seats: carry handle can detach".
    - `whats_wrong`: 1–2 sentences from the recall's issue/hazard text.
    - `is_mine_affected`: how to check: where the model number, UPC or lot/best-before code is printed (only say where if the recall says so; otherwise "on the product label or packaging"), and the exact codes to compare, copied from the recall. For vehicles: say to check the VIN with the dealer or Transport Canada's recall database. If a verdict is `check_label`, make the check the first thing they read.
-   - `what_to_do_now`: 2–4 short steps, taken from the recall's "what to do" text. If `medicine_rule_applies` is true, the FIRST step must be exactly the `medicine_first_step` sentence.
+   - `what_to_do_now`: 2–4 short steps, taken from the recall's "what to do" text. If `medicine_rule_applies` is true, the FIRST step must be exactly the `medicine_first_step` sentence. For medicines, never tell them to stop taking, stop using, discontinue, throw away or dispose of the product unless the recall says so in those words: the first step already sends them to a pharmacist or doctor.
    - `remedy`: refund, repair, replacement, free dealer repair, or "Not stated in the notice".
    - `contact_phone` and `contact_url`: only values that appear in the recall (`phones`, the text, or `official_page`). Use null if there isn't one. Never guess a phone number or website.
 3. For each `worth_knowing` item write `headline` and a one-sentence `summary`.
