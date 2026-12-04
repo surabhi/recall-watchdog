@@ -32,6 +32,7 @@ import subprocess
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from . import config, state
 from .schemas import Item, ReceiptStage
@@ -120,7 +121,7 @@ def purchases() -> list[dict]:
     root = folder()
     if not root.exists():
         return []
-    out = []
+    out: list[dict[str, Any]] = []
     for entry in sorted(root.iterdir()):
         if entry.is_dir():
             files = _images(entry)
@@ -361,7 +362,7 @@ def by_date(today: date | None = None) -> list[dict]:
         groups[(raw["purchased"], raw.get("key", ""))].append(raw)
     out = []
     for (day, key), rows in sorted(groups.items(), reverse=True):
-        stores = sorted({r.get("store") for r in rows if r.get("store")})
+        stores = sorted({str(r["store"]) for r in rows if r.get("store")})
         items = []
         for r in sorted(rows, key=lambda r: (r["category"], r["brand"], r["product"])):
             it = _to_item(r)
@@ -417,7 +418,7 @@ def promote(item_id: str) -> str:
     if not match:
         return f"No active receipt item {item_id}. See `recallwatch list`."
     it = match[0]
-    entry = {"category": it.category, "brand": it.brand, "product": it.product}
+    entry: dict[str, str | int] = {"category": it.category, "brand": it.brand, "product": it.product}
     if it.purchased:
         entry["bought"] = int(it.purchased[:4])
     return append_item({k: v for k, v in entry.items() if v}) + " (kept forever)."

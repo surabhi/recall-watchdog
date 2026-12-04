@@ -157,7 +157,8 @@ DETAILS_CHAR_BUDGET = 20_000
 #       not raised, so a typo is something the agent can correct.
 # WHO CALLS: mcp_server.recall_details (the recall-matcher's tool).
 def recall_details(run: Run, recall_ids: list[str]) -> dict:
-    out, size, not_included, unknown = {}, 0, [], []
+    out: dict[str, dict] = {}
+    size, not_included, unknown = 0, [], []
     for rid in recall_ids:
         r = run.recalls.get(rid)
         if r is None:
@@ -386,7 +387,7 @@ def _save_risk(run: Run, data: dict) -> dict:
         if len({m.item_id for m in valid}) > 1:
             errors.append(f"{e.entry_id}: an entry must be about one of your items")
         floors = [run.recalls[m.recall_id].severity_floor for m in valid]
-        top = max(floors, key=SEV_RANK.get, default="info")
+        top = max(floors, key=lambda s: SEV_RANK[s], default="info")
         if SEV_RANK[e.severity] < SEV_RANK[top]:
             errors.append(f"{e.entry_id}: severity '{e.severity}' is below the code floor '{top}'")
     if missing := required - set(covered):

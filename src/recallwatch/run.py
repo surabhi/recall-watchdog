@@ -254,6 +254,7 @@ def _run_claude(run_dir: Path, cmd: list[str], stream_name: str, log, stdin_text
             # WHY:  In a thread, so a large prompt can't deadlock against stdout filling up mid-write.
             # WHO CALLS: a daemon thread started right below, only when stdin_text is given.
             def _feed() -> None:
+                assert proc.stdin is not None  # stdin=PIPE whenever stdin_text is given
                 try:
                     proc.stdin.write(stdin_text)
                     proc.stdin.close()

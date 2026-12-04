@@ -235,7 +235,7 @@ def _parse_table(table: Tag) -> list[Product]:
         cells = tr.find_all("td")
         prod = Product()
         for i, td in enumerate(cells):
-            label = (td.get("data-label") or (headers[i] if i < len(headers) else "")).lower()
+            label = str(td.get("data-label") or (headers[i] if i < len(headers) else "")).lower()
             parts = [_clean(p) for p in re.split(r"[;\n]", td.get_text("\n")) if _clean(p)]
             value = " ".join(parts)
             if not value:
@@ -335,7 +335,7 @@ def parse_detail(html: str, entry: dict) -> Recall:
 
     return Recall(
         recall_id=f"HC-{entry['NID']}",
-        publisher=publisher_for(entry),  # type: ignore[arg-type]
+        publisher=publisher_for(entry),
         group=group,
         title=_clean(entry.get("Title", "")),
         url=entry["URL"],
@@ -369,7 +369,7 @@ def from_index_only(entry: dict) -> Recall:
     cls = (entry.get("Recall class") or "").strip()
     return Recall(
         recall_id=f"HC-{entry['NID']}",
-        publisher=publisher_for(entry),  # type: ignore[arg-type]
+        publisher=publisher_for(entry),
         group=group_for(entry),
         title=_clean(entry.get("Title", "")),
         url=entry["URL"],
