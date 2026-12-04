@@ -15,8 +15,17 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from . import catalog, config, facts
-from .schemas import (SEV_RANK, AgentMatchesStage, Item, Match, Recall, ReportStage,
-                      RiskStage, Watchlist, normalize_category)
+from .schemas import (
+    SEV_RANK,
+    AgentMatchesStage,
+    Item,
+    Match,
+    Recall,
+    ReportStage,
+    RiskStage,
+    Watchlist,
+    normalize_category,
+)
 
 
 # WHAT: Normalize curly quotes, dashes and whitespace, and lower-case.
@@ -41,8 +50,9 @@ class Run:
     # WHO CALLS: Run(...) in mcp_server._run and main.cmd_run.
     def __init__(self, run_dir: Path):
         self.dir = Path(run_dir)
-        self.recalls = {r["recall_id"]: Recall.model_validate(r)
-                        for r in json.loads((self.dir / "recalls.json").read_text())}
+        self.recalls = {
+            r["recall_id"]: Recall.model_validate(r) for r in json.loads((self.dir / "recalls.json").read_text())
+        }
         done = self.load("matches") or {"matches": [], "worth_candidates": []}
         self.matches: dict[str, Match] = {m["id"]: Match.model_validate(m) for m in done["matches"]}
         self.worth_ids: list[str] = done["worth_candidates"]
@@ -83,15 +93,23 @@ class Run:
         if item and item.category == "vehicle":
             vehicles = [v for v in vehicles if v.make.lower() == item.make.lower()]
         view = {
-            "recall_id": r.recall_id, "title": r.title, "official_page": r.url,
-            "publisher": r.publisher, "category": r.category, "company": r.company,
-            "brands": r.brands, "official_class": r.official_class, "published": r.published,
-            "last_updated": r.last_updated, "provinces": r.provinces,
+            "recall_id": r.recall_id,
+            "title": r.title,
+            "official_page": r.url,
+            "publisher": r.publisher,
+            "category": r.category,
+            "company": r.company,
+            "brands": r.brands,
+            "official_class": r.official_class,
+            "published": r.published,
+            "last_updated": r.last_updated,
+            "provinces": r.provinces,
             "affected_products": [p.model_dump(exclude_defaults=True) for p in r.products][:40],
             # the table is already parsed into affected_products; keep only a short excerpt of the text
             "affected_text": r.affected_text[:600] if r.products else r.affected_text[:2500],
             "vehicles": [v.model_dump() for v in vehicles][:40],
-            "issue": r.issue[:1200], "what_to_do": r.what_to_do[:800],
+            "issue": r.issue[:1200],
+            "what_to_do": r.what_to_do[:800],
             "details_available": r.details_available,
         }
         if detail:
@@ -165,24 +183,44 @@ def get_matches(run: Run) -> dict:
     matches = []
     for m in run.matches.values():
         r = run.recalls[m.recall_id]
-        matches.append({
-            "match_id": m.id, "verdict": m.verdict, "updated_since_last_report": m.updated,
-            "reason": m.reason, "your_item": run.item_view(run.items[m.item_id]),
-            "recall_id": r.recall_id, "recall_title": r.title, "category": r.category,
-            "official_class": r.official_class, "issue": r.issue[:600],
-            "severity_floor": r.severity_floor, "floor_reason": r.floor_reason,
-            "last_updated": r.last_updated,
-        })
+        matches.append(
+            {
+                "match_id": m.id,
+                "verdict": m.verdict,
+                "updated_since_last_report": m.updated,
+                "reason": m.reason,
+                "your_item": run.item_view(run.items[m.item_id]),
+                "recall_id": r.recall_id,
+                "recall_title": r.title,
+                "category": r.category,
+                "official_class": r.official_class,
+                "issue": r.issue[:600],
+                "severity_floor": r.severity_floor,
+                "floor_reason": r.floor_reason,
+                "last_updated": r.last_updated,
+            }
+        )
     tags = watched_tags(run)
-    worth = [{
-        "recall_id": r.recall_id, "title": r.title, "category": r.category,
-        "watched_category": tags.get(r.recall_id, {}).get("category"),
-        "why_in_category": tags.get(r.recall_id, {}).get("reason"),
-        "severity_floor": r.severity_floor, "floor_reason": r.floor_reason, "issue": r.issue[:300],
-    } for r in (run.recalls[i] for i in run.worth_ids)]
-    return {"household": run.watchlist.household.model_dump(), "watch_categories": run.watchlist.watch_categories,
-            "matches": matches, "worth_knowing_candidates": worth,
-            "max_worth_knowing": config.settings()["report"]["max_worth_knowing"]}
+    worth = [
+        {
+            "recall_id": r.recall_id,
+            "title": r.title,
+            "category": r.category,
+            "watched_category": tags.get(r.recall_id, {}).get("category"),
+            "why_in_category": tags.get(r.recall_id, {}).get("reason"),
+            "severity_floor": r.severity_floor,
+            "floor_reason": r.floor_reason,
+            "issue": r.issue[:300],
+        }
+        for r in (run.recalls[i] for i in run.worth_ids)
+    ]
+    return {
+        "household": run.watchlist.household.model_dump(),
+        "watch_categories": run.watchlist.watch_categories,
+        "matches": matches,
+        "worth_knowing_candidates": worth,
+        "max_worth_knowing": config.settings()["report"]["max_worth_knowing"],
+    }
 
 
 # WHAT: The action-writer's input: each risk entry with its item, verdicts, full recall details and
@@ -200,16 +238,34 @@ def get_risk(run: Run) -> dict:
         ms = [run.matches[mid] for mid in e["match_ids"]]
         item = run.items[ms[0].item_id]
         recalls = [run.recalls[m.recall_id] for m in ms]
-        entries.append({
-            "entry_id": e["entry_id"], "severity": e["severity"], "severity_reason": e["severity_reason"],
-            "your_item": run.item_view(item),
-            "verdicts": [{"verdict": m.verdict, "evidence_quote": m.evidence_quote, "reason": m.reason,
-                          "sold_outside_your_province": m.outside_province} for m in ms],
-            "recalls": [run.recall_view(r, item, detail=True) for r in recalls],
-            "medicine_rule_applies": facts.is_medicine(recalls, item),
-        })
-    worth = [{"recall_id": w["recall_id"], "severity": w["severity"], "reason": w["reason"],
-              "recall": run.recall_view(run.recalls[w["recall_id"]], detail=True)} for w in risk.get("worth_knowing", [])]
+        entries.append(
+            {
+                "entry_id": e["entry_id"],
+                "severity": e["severity"],
+                "severity_reason": e["severity_reason"],
+                "your_item": run.item_view(item),
+                "verdicts": [
+                    {
+                        "verdict": m.verdict,
+                        "evidence_quote": m.evidence_quote,
+                        "reason": m.reason,
+                        "sold_outside_your_province": m.outside_province,
+                    }
+                    for m in ms
+                ],
+                "recalls": [run.recall_view(r, item, detail=True) for r in recalls],
+                "medicine_rule_applies": facts.is_medicine(recalls, item),
+            }
+        )
+    worth = [
+        {
+            "recall_id": w["recall_id"],
+            "severity": w["severity"],
+            "reason": w["reason"],
+            "recall": run.recall_view(run.recalls[w["recall_id"]], detail=True),
+        }
+        for w in risk.get("worth_knowing", [])
+    ]
     return {"entries": entries, "worth_knowing": worth, "medicine_first_step": config.MEDICINE_STEP}
 
 
@@ -222,6 +278,7 @@ def watched_tags(run: Run) -> dict[str, dict]:
 
 
 # ---------------- saves (validated) ----------------
+
 
 # WHAT: Route a save to its stage validator and turn Pydantic errors into short, fixable messages.
 # WHY:  One write path for every worker agent; errors go back to the agent so it can fix them and retry.
@@ -281,10 +338,11 @@ def _save_matches(run: Run, data: dict) -> dict:
         tagged.add(w.recall_id)
         cat = normalize_category(w.category)
         if cat.lower() not in watched:
-            errors.append(f"{where}: category {w.category!r} is not one of the watched categories: "
-                          f"{sorted(watched.values())}")
+            errors.append(
+                f"{where}: category {w.category!r} is not one of the watched categories: {sorted(watched.values())}"
+            )
         else:
-            w.category = watched[cat.lower()]   # store the household's own spelling
+            w.category = watched[cat.lower()]  # store the household's own spelling
     for n, o in enumerate(stage.ruled_out):
         where = f"ruled_out[{n}] ({o.item_id} × {o.recall_id})"
         if o.item_id not in run.items or o.recall_id not in run.catalog_ids:
@@ -294,9 +352,14 @@ def _save_matches(run: Run, data: dict) -> dict:
     if errors:
         return {"ok": False, "errors": errors}
     run.write("matches_agent", stage.model_dump())
-    return {"ok": True, "saved": "matches", "matches": len(stage.matches), "ruled_out": len(stage.ruled_out),
-            "worth_knowing": len(stage.worth_knowing),
-            "counts": {k: sum(m.verdict == k for m in stage.matches) for k in ("confirmed", "likely", "check_label")}}
+    return {
+        "ok": True,
+        "saved": "matches",
+        "matches": len(stage.matches),
+        "ruled_out": len(stage.ruled_out),
+        "worth_knowing": len(stage.worth_knowing),
+        "counts": {k: sum(m.verdict == k for m in stage.matches) for k in ("confirmed", "likely", "check_label")},
+    }
 
 
 # WHAT: Validate the risk stage: every match is in exactly one entry, each entry is about one item,
@@ -348,8 +411,17 @@ def _save_risk(run: Run, data: dict) -> dict:
 # WHY:  Every user-facing field is checked, including the phone and URL fields, in one fact-check pass.
 # WHO CALLS: _save_report, once per report entry.
 def _entry_text(e) -> str:
-    return " ".join([e.headline, e.whats_wrong, e.is_mine_affected, " ".join(e.what_to_do_now), e.remedy,
-                     e.contact_phone or "", e.contact_url or ""])
+    return " ".join(
+        [
+            e.headline,
+            e.whats_wrong,
+            e.is_mine_affected,
+            " ".join(e.what_to_do_now),
+            e.remedy,
+            e.contact_phone or "",
+            e.contact_url or "",
+        ]
+    )
 
 
 # WHAT: Validate the report stage: exactly one entry per risk entry; phones, links and numbers must come
@@ -379,19 +451,25 @@ def _save_report(run: Run, data: dict) -> dict:
         errors += [f"{e.entry_id}: {msg}" for msg in facts.check(_entry_text(e), recalls, item)]
         if facts.is_medicine(recalls, item):
             if e.what_to_do_now[0].strip() != config.MEDICINE_STEP:
-                errors.append(f"{e.entry_id}: the first 'what_to_do_now' step must be exactly: {config.MEDICINE_STEP!r}")
+                errors.append(
+                    f"{e.entry_id}: the first 'what_to_do_now' step must be exactly: {config.MEDICINE_STEP!r}"
+                )
             # Everything except the required first step (which itself says "before you stop taking it").
             rest = " ".join([e.headline, e.whats_wrong, e.is_mine_affected, *e.what_to_do_now[1:], e.remedy])
             for phrase in facts.unsupported_stop_phrases(rest, recalls):
-                errors.append(f"{e.entry_id}: this is a medicine, so don't write {phrase!r} unless the recall says it; "
-                              "the first step already sends them to a pharmacist or doctor")
+                errors.append(
+                    f"{e.entry_id}: this is a medicine, so don't write {phrase!r} unless the recall says it; "
+                    "the first step already sends them to a pharmacist or doctor"
+                )
     wk_ids = {w["recall_id"] for w in risk.get("worth_knowing", [])}
     if {w.recall_id for w in stage.worth_knowing} != wk_ids:
         errors.append(f"write one worth_knowing note for each of: {sorted(wk_ids)}")
     for w in stage.worth_knowing:
         if w.recall_id in run.recalls:
-            errors += [f"worth_knowing {w.recall_id}: {msg}"
-                       for msg in facts.check(f"{w.headline} {w.summary}", [run.recalls[w.recall_id]], None)]
+            errors += [
+                f"worth_knowing {w.recall_id}: {msg}"
+                for msg in facts.check(f"{w.headline} {w.summary}", [run.recalls[w.recall_id]], None)
+            ]
     if errors:
         return {"ok": False, "errors": errors}
     run.write("report", stage.model_dump())
@@ -399,6 +477,7 @@ def _save_report(run: Run, data: dict) -> dict:
 
 
 # ---------------- director check ----------------
+
 
 # WHAT: Is a stage saved and still consistent with the stages before it? "matches" = the matcher's save;
 #       "risk" must cover exactly the current matches; "report" must have one entry per current risk entry
@@ -422,7 +501,8 @@ def validate_stage(run: Run, stage: str) -> dict:
             errors.append("risk doesn't cover exactly the current matches; save the risk stage again")
     if stage == "report":
         risk = run.load("risk") or {"entries": [], "worth_knowing": []}
-        if {e["entry_id"] for e in data["entries"]} != {e["entry_id"] for e in risk["entries"]} or \
-                {w["recall_id"] for w in data.get("worth_knowing", [])} != {w["recall_id"] for w in risk.get("worth_knowing", [])}:
+        if {e["entry_id"] for e in data["entries"]} != {e["entry_id"] for e in risk["entries"]} or {
+            w["recall_id"] for w in data.get("worth_knowing", [])
+        } != {w["recall_id"] for w in risk.get("worth_knowing", [])}:
             errors.append("report is out of date with the risk stage; save the report stage again")
     return {"ok": not errors, "errors": errors}

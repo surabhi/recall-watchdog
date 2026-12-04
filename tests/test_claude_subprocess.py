@@ -22,7 +22,7 @@ def fake_claude(tmp_path, monkeypatch):
     bin_dir.mkdir()
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     settings = copy.deepcopy(config.settings())
-    settings["agents"]["timeout_minutes"] = 2 / 60          # 2 seconds
+    settings["agents"]["timeout_minutes"] = 2 / 60  # 2 seconds
     monkeypatch.setattr(config, "settings", lambda: settings)
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -32,17 +32,18 @@ def fake_claude(tmp_path, monkeypatch):
         script.write_text(f"#!{sys.executable}\nimport sys, time, json\n{body}\n")
         script.chmod(script.stat().st_mode | stat.S_IEXEC)
         return run_dir
+
     return install
 
 
 def test_prompt_goes_through_stdin_and_result_is_returned(fake_claude):
     run_dir = fake_claude(f"data = sys.stdin.read()\nopen(sys.argv[0] + '.got', 'w').write(data)\nprint({RESULT!r})")
-    big = "x" * 300_000                                     # bigger than a pipe buffer
+    big = "x" * 300_000  # bigger than a pipe buffer
     result = run._run_claude(run_dir, ["claude", "-p"], "s.jsonl", lambda *_: None, stdin_text=big)
     assert result["total_cost_usd"] == 0.01
     got = (run_dir.parent / "bin" / "claude.got").read_text()
     assert got == big
-    assert not (run_dir / "s.jsonl.stderr.txt").exists()   # empty stderr file is removed
+    assert not (run_dir / "s.jsonl.stderr.txt").exists()  # empty stderr file is removed
 
 
 def test_silent_hang_is_killed_by_the_watchdog(fake_claude):

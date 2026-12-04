@@ -62,13 +62,17 @@ def cmd_run(args) -> int:
             try:
                 run.read_receipts(run_dir, staged)
             except RuntimeError as exc:
-                print(f"  Receipt reading failed ({exc}); those receipts will be tried again next run.", file=sys.stderr)
+                print(
+                    f"  Receipt reading failed ({exc}); those receipts will be tried again next run.", file=sys.stderr
+                )
             finally:
                 # The images were only needed by the reader; don't keep extra copies of purchase history.
                 shutil.rmtree(run_dir / "receipts", ignore_errors=True)
             status = receipts.pending_status(run_dir)
-            print(f"  saved {len(status['saved'])}/{len(staged)} purchases"
-                  + (f"; will retry: {status['missing']}" if status["missing"] else ""))
+            print(
+                f"  saved {len(status['saved'])}/{len(staged)} purchases"
+                + (f"; will retry: {status['missing']}" if status["missing"] else "")
+            )
 
     # Step 2, watchlist: the user's items plus receipt items that haven't expired yet.
     wl = watchlist.load_or_exit(wl_path)
@@ -78,13 +82,18 @@ def cmd_run(args) -> int:
         if r_items:
             print(f"Including {len(r_items)} receipt item(s) ({expired} expired)")
     since = _since(args, today)
-    print(f"Recall Watchdog · {len(wl.items)} items{' (EXAMPLE watchlist)' if is_example else ''} · window {since} → {today}")
+    print(
+        f"Recall Watchdog · {len(wl.items)} items{' (EXAMPLE watchlist)' if is_example else ''} · "
+        f"window {since} → {today}"
+    )
 
     # Step 3, code only: download, severity floors, compact catalog; writes the run folder the agents read.
     meta = pipeline.prepare(run_dir, wl, since, today, is_example)
-    print(f"{meta['recall_count']} recalls in the window · {meta['recalls_to_match']} to match "
-          f"({meta['already_checked_recalls_skipped']} already checked) · "
-          f"catalog ≈ {meta['catalog_chars'] // 4:,} tokens")
+    print(
+        f"{meta['recall_count']} recalls in the window · {meta['recalls_to_match']} to match "
+        f"({meta['already_checked_recalls_skipped']} already checked) · "
+        f"catalog ≈ {meta['catalog_chars'] // 4:,} tokens"
+    )
 
     if args.dry_run:
         print("Dry run: stopping before the agents. The matcher's recall list is in", run_dir / "catalog.jsonl")
@@ -102,16 +111,24 @@ def cmd_run(args) -> int:
             print(f"Matching failed: {exc}", file=sys.stderr)
             saved = False
         if not saved:
-            print(f"Matching didn't finish; nothing was marked as checked. Details: {run_dir / 'matcher_stream.jsonl'}",
-                  file=sys.stderr)
+            print(
+                f"Matching didn't finish; nothing was marked as checked. Details: {run_dir / 'matcher_stream.jsonl'}",
+                file=sys.stderr,
+            )
             return _finish(args, run_dir, {**meta, "matching_failed": True}, wl, cost, ok=False)
     else:
         print("No new or updated recalls to match: skipping the matcher (no Claude usage).")
     # Pairs from the matcher's save plus any earlier match whose write-up failed (redone below).
     meta = pipeline.finish_matching(run_dir)
     if meta["matches_found"]:
-        print(f"  {meta['matches_found']} match(es)"
-              + (f", {meta['already_checked_pairs_skipped']} already reported" if meta["already_checked_pairs_skipped"] else ""))
+        print(
+            f"  {meta['matches_found']} match(es)"
+            + (
+                f", {meta['already_checked_pairs_skipped']} already reported"
+                if meta["already_checked_pairs_skipped"]
+                else ""
+            )
+        )
 
     # Step 4b, risk + action steps: the director runs the risk-analyst and action-writer, only when
     # there are new matches or worth-knowing candidates. If it fails, the report still shows every match
@@ -129,9 +146,12 @@ def cmd_run(args) -> int:
             missing = ["risk", "report"]
         if missing:
             written = False
-            print(f"Agent run incomplete ({', '.join(missing)}); the report uses code-written entries, and the "
-                  f"write-up is redone next run. Details: {run_dir / 'stream.jsonl'}", file=sys.stderr)
-            meta = {**meta, "agents_failed": True}   # for meta.json (the template uses the fallback cards)
+            print(
+                f"Agent run incomplete ({', '.join(missing)}); the report uses code-written entries, and the "
+                f"write-up is redone next run. Details: {run_dir / 'stream.jsonl'}",
+                file=sys.stderr,
+            )
+            meta = {**meta, "agents_failed": True}  # for meta.json (the template uses the fallback cards)
 
     return _finish(args, run_dir, meta, wl, cost, ok=True, written=written)
 
@@ -158,11 +178,15 @@ def _add_cost(total: dict, result: dict) -> None:
 # WHO CALLS: cmd_run, on every exit path after the run folder exists (success, matching failed,
 #       director failed); not on --dry-run.
 def _finish(args, run_dir, meta: dict, wl, cost: dict, ok: bool, written: bool = True) -> int:
-    meta = {**meta, "agent_cost_usd": round(cost["total_cost_usd"], 4) or None,
-            "agent_turns": cost["num_turns"] or None, "agent_duration_ms": cost["duration_ms"] or None}
+    meta = {
+        **meta,
+        "agent_cost_usd": round(cost["total_cost_usd"], 4) or None,
+        "agent_turns": cost["num_turns"] or None,
+        "agent_duration_ms": cost["duration_ms"] or None,
+    }
     (run_dir / "meta.json").write_text(json.dumps(meta, indent=1))
     pipeline.snapshot_open(run_dir)
-    ctx = render.build_context(run_dir)            # built once: report, notification and stored headlines
+    ctx = render.build_context(run_dir)  # built once: report, notification and stored headlines
     report_text = render.render(run_dir, ctx)
     config.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     out = config.OUTPUT_DIR / f"{run_dir.name}.md"
@@ -183,7 +207,7 @@ def _finish(args, run_dir, meta: dict, wl, cost: dict, ok: bool, written: bool =
         notify.notify(message, out, urgent)
     try:
         pipeline.clean(config.settings().get("runs", {}).get("keep_days", 90))
-    except OSError as exc:            # pruning is housekeeping; it must never fail a run
+    except OSError as exc:  # pruning is housekeeping; it must never fail a run
         print(f"Couldn't delete old run folders: {exc}", file=sys.stderr)
     return 0 if ok and written else 1
 
@@ -199,8 +223,11 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd")
     p_run = sub.add_parser("run", help="check for recalls (default)")
     for p in (parser, p_run):
-        p.add_argument("--since", type=date.fromisoformat,
-                       help="debug: start date YYYY-MM-DD (default: 90 days); records nothing as checked")
+        p.add_argument(
+            "--since",
+            type=date.fromisoformat,
+            help="debug: start date YYYY-MM-DD (default: 90 days); records nothing as checked",
+        )
         p.add_argument("--dry-run", action="store_true", help="download and build the recall list only; no agents")
         p.add_argument("--no-open", action="store_true", help="don't send a notification")
         p.add_argument("--no-receipts", action="store_true", help="ignore the receipts folder this run")

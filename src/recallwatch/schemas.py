@@ -26,6 +26,7 @@ Verdict = Literal["confirmed", "likely", "check_label"]
 
 # ---------- recalls (written by code) ----------
 
+
 # WHAT: One row of a recall's "Affected products" table.
 # WHY:  UPCs, model numbers and lot/best-before codes are what make a match "confirmed"; they're kept
 #       as separate lists so code can look for exact codes and agents can quote them.
@@ -36,7 +37,7 @@ class Product(BaseModel):
     size: str = ""
     upcs: list[str] = []
     models: list[str] = []
-    codes: list[str] = []      # lots, best-before, serials, years…
+    codes: list[str] = []  # lots, best-before, serials, years…
 
 
 # WHAT: One make/model/year covered by a vehicle (or car-seat) recall.
@@ -58,7 +59,7 @@ class VehicleRow(BaseModel):
 # WHO CALLS: built by sources.hc.parse_detail / from_index_only; re-loaded from runs/<run>/recalls.json by
 #       pipeline.finish_matching / record and stages.Run.
 class Recall(BaseModel):
-    recall_id: str                       # "HC-83033" (the index NID, whichever agency published it)
+    recall_id: str  # "HC-83033" (the index NID, whichever agency published it)
     publisher: Literal["HC", "CFIA", "TC"]
     group: Group
     title: str
@@ -70,10 +71,10 @@ class Recall(BaseModel):
     issue: str = ""
     what_to_do: str = ""
     products: list[Product] = []
-    affected_text: str = ""              # affected-products section when it isn't a table
+    affected_text: str = ""  # affected-products section when it isn't a table
     provinces: list[str] = []
     phones: list[str] = []
-    official_class: str | None = None    # "Class 1" … / "Type I" …
+    official_class: str | None = None  # "Class 1" … / "Type I" …
     vehicles: list[VehicleRow] = []
     published: str | None = None
     last_updated: str | None = None
@@ -90,9 +91,26 @@ class Recall(BaseModel):
 #       medicine/natural_health trigger the medicine rule (facts.is_medicine); receipt categories set
 #       how long an item is checked (receipts.keep_days).
 ItemCategory = Literal[
-    "car_seat", "crib", "stroller", "infant_product", "toy", "appliance", "electronics",
-    "furniture", "clothing", "cosmetic", "household", "sports", "tool", "food",
-    "medicine", "natural_health", "medical_device", "vehicle", "tire", "other",
+    "car_seat",
+    "crib",
+    "stroller",
+    "infant_product",
+    "toy",
+    "appliance",
+    "electronics",
+    "furniture",
+    "clothing",
+    "cosmetic",
+    "household",
+    "sports",
+    "tool",
+    "food",
+    "medicine",
+    "natural_health",
+    "medical_device",
+    "vehicle",
+    "tire",
+    "other",
 ]
 
 
@@ -105,15 +123,15 @@ class Item(BaseModel):
     category: ItemCategory
     brand: str = ""
     product: str = ""
-    model: str = ""          # model number; for vehicles: the model name (e.g. CR-V)
+    model: str = ""  # model number; for vehicles: the model name (e.g. CR-V)
     upc: str = ""
     lot: str = ""
-    make: str = ""           # vehicles
+    make: str = ""  # vehicles
     year: int | None = None  # vehicles
     bought: int | None = None
     size: str = ""
     source: Literal["watchlist", "receipt"] = "watchlist"
-    purchased: str | None = None   # YYYY-MM-DD, receipt items only
+    purchased: str | None = None  # YYYY-MM-DD, receipt items only
     item_id: str = ""
 
     # WHAT: Human-readable label, used everywhere an item is shown: report cards, `list`, agent views.
@@ -137,10 +155,19 @@ class Item(BaseModel):
 # WHAT: Province / territory code -> the name used in recall "Distribution" fields.
 # WHY:  The household gives a code; recalls list full names (used by match.outside_province).
 PROVINCES = {
-    "BC": "British Columbia", "AB": "Alberta", "SK": "Saskatchewan", "MB": "Manitoba",
-    "ON": "Ontario", "QC": "Quebec", "NB": "New Brunswick", "NS": "Nova Scotia",
-    "PE": "Prince Edward Island", "NL": "Newfoundland and Labrador", "YT": "Yukon",
-    "NT": "Northwest Territories", "NU": "Nunavut",
+    "BC": "British Columbia",
+    "AB": "Alberta",
+    "SK": "Saskatchewan",
+    "MB": "Manitoba",
+    "ON": "Ontario",
+    "QC": "Quebec",
+    "NB": "New Brunswick",
+    "NS": "Nova Scotia",
+    "PE": "Prince Edward Island",
+    "NL": "Newfoundland and Labrador",
+    "YT": "Yukon",
+    "NT": "Northwest Territories",
+    "NU": "Nunavut",
 }
 
 
@@ -215,14 +242,14 @@ class Watchlist(BaseModel):
         if v is None:
             return []
         if isinstance(v, str):
-            v = [v]                      # `watch_categories: toys` written without brackets
+            v = [v]  # `watch_categories: toys` written without brackets
         if not isinstance(v, list):
             raise ValueError("watch_categories must be a list of short phrases, e.g. [car seats, toys]")
         out: list[str] = []
         lo, hi = WATCH_CATEGORY_CHARS
         for raw in v:
             if not isinstance(raw, str):
-                raise ValueError(f"watch category {raw!r} must be text, e.g. \"toys\"")
+                raise ValueError(f'watch category {raw!r} must be text, e.g. "toys"')
             cat = normalize_category(raw)
             if not lo <= len(cat) <= hi:
                 raise ValueError(f"watch category {raw!r} must be {lo}-{hi} characters")
@@ -238,8 +265,21 @@ class Watchlist(BaseModel):
 # WHAT: Categories the receipt-reader may assign (a subset of ItemCategory).
 # WHY:  Constrains the agent's output, and the category decides how long a receipt item is checked.
 ReceiptCategory = Literal[
-    "food", "medicine", "natural_health", "medical_device", "infant_product", "toy", "appliance",
-    "electronics", "household", "cosmetic", "clothing", "furniture", "sports", "tool", "other",
+    "food",
+    "medicine",
+    "natural_health",
+    "medical_device",
+    "infant_product",
+    "toy",
+    "appliance",
+    "electronics",
+    "household",
+    "cosmetic",
+    "clothing",
+    "furniture",
+    "sports",
+    "tool",
+    "other",
 ]
 
 
@@ -263,6 +303,7 @@ class ReceiptItem(BaseModel):
 class ReceiptStage(BaseModel):
     """Only products and a date. There are deliberately no fields for names, addresses,
     payment details, order numbers or prices."""
+
     model_config = ConfigDict(extra="forbid")
     is_receipt: bool
     purchase_date: date | None = None
@@ -282,6 +323,7 @@ class ReceiptStage(BaseModel):
 
 # ---------- agent outputs ----------
 
+
 # WHAT: One match as the recall-matcher saves it: which item, which recall, how sure, and a quote.
 # WHY:  The matcher does all the matching, so every match must carry word-for-word evidence from the
 #       recall (checked in stages._save_matches). The quote is capped so a pasted paragraph doesn't count.
@@ -291,7 +333,7 @@ class AgentMatch(BaseModel):
     item_id: str
     recall_id: str
     verdict: Verdict
-    evidence_quote: str = Field(min_length=3, max_length=300)   # REVIEW(M4): 3 chars lets "Recall" pass
+    evidence_quote: str = Field(min_length=3, max_length=300)  # REVIEW(M4): 3 chars lets "Recall" pass
     reason: str = Field(min_length=3, max_length=400)
 
 
@@ -346,7 +388,7 @@ class Match(BaseModel):
     evidence_quote: str
     reason: str
     outside_province: bool = False
-    updated: bool = False            # this item+recall was reported before, and the recall has changed since
+    updated: bool = False  # this item+recall was reported before, and the recall has changed since
 
 
 # WHAT: The risk-analyst's grouping of matches into report entries, each with a severity.
@@ -356,7 +398,7 @@ class Match(BaseModel):
 class RiskEntry(BaseModel):
     entry_id: str
     match_ids: list[str] = Field(min_length=1)
-    severity: Literal["urgent", "high", "medium"]   # "info" can never pass the floor check, so it isn't offered
+    severity: Literal["urgent", "high", "medium"]  # "info" can never pass the floor check, so it isn't offered
     severity_reason: str
 
 

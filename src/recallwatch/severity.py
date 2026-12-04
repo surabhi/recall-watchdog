@@ -42,13 +42,19 @@ HIGH_HAZARDS = re.compile(
 )
 # WHAT: Vehicle notices telling owners not to drive or to park outside.
 # WHY:  These are the "stop now" vehicle recalls, so they're urgent.
-DO_NOT_DRIVE = re.compile(r"(do not drive|don't drive|park (?:the vehicle |it )?outside|park outdoors|"
-                          r"should not (?:be )?driv|stop driving)", re.I)
+DO_NOT_DRIVE = re.compile(
+    r"(do not drive|don't drive|park (?:the vehicle |it )?outside|park outdoors|"
+    r"should not (?:be )?driv|stop driving)",
+    re.I,
+)
 # WHAT: Safety-critical vehicle systems (air bags, brakes, steering, fuel, ...), searched in the notice's
 #       category and issue text.
 # WHY:  Recalls of these systems get the "high" floor.
-HIGH_VEHICLE_SYSTEMS = re.compile(r"(air ?bag|brake|steering|fuel|fire|seat belt|axle|suspension|"
-                                  r"wheel|tire|power train|engine stall|loss of (?:motive )?power)", re.I)
+HIGH_VEHICLE_SYSTEMS = re.compile(
+    r"(air ?bag|brake|steering|fuel|fire|seat belt|axle|suspension|"
+    r"wheel|tire|power train|engine stall|loss of (?:motive )?power)",
+    re.I,
+)
 
 
 # WHAT: The minimum severity and its reason, from official fields first: vehicles by car-seat /

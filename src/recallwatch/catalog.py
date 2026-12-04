@@ -64,7 +64,7 @@ def compact_recall(r: Recall) -> dict:
     if r.provinces:
         d["provinces"] = r.provinces
     if not r.details_available:
-        d["details_available"] = False   # summary only: the matcher should lean to check_label
+        d["details_available"] = False  # summary only: the matcher should lean to check_label
     return d
 
 
@@ -123,9 +123,11 @@ def build_prompt(wl: Watchlist, catalog: str, n_recalls: int, new_item_ids: list
     if new:
         known_items = [i for i in wl.items if i.item_id not in new]
         new_items = [i for i in wl.items if i.item_id in new]
-        items = (f"## Known items ({len(known_items)}): compare ONLY with recalls marked \"new\": true\n"
-                 f"{lines(known_items)}\n\n"
-                 f"## New items ({len(new_items)}): compare with EVERY recall below\n{lines(new_items)}")
+        items = (
+            f'## Known items ({len(known_items)}): compare ONLY with recalls marked "new": true\n'
+            f"{lines(known_items)}\n\n"
+            f"## New items ({len(new_items)}): compare with EVERY recall below\n{lines(new_items)}"
+        )
     else:
         items = f"## Items ({len(wl.items)})\n{lines(wl.items)}"
     return (

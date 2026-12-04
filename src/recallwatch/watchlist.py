@@ -123,8 +123,8 @@ def append_item(item: dict, path: Path | None = None) -> str:
         raise SystemExit(f"`items:` isn't the last section of {path}; please add this under it by hand:\n{block}")
     start = keys[-1]
     if re.match(r"^items:\s*\[\s*\]", lines[start]):
-        lines[start] = "items:"                    # `items: []` -> block list
-    first = next((line for line in lines[start + 1:] if line.lstrip().startswith("- ")), "  - ")
+        lines[start] = "items:"  # `items: []` -> block list
+    first = next((line for line in lines[start + 1 :] if line.lstrip().startswith("- ")), "  - ")
     indent = first[: len(first) - len(first.lstrip())]
     new_text = "\n".join(lines + [indent + line for line in block.splitlines()]) + "\n"
     after = Watchlist.model_validate(yaml.safe_load(new_text) or {})
@@ -138,7 +138,7 @@ def append_item(item: dict, path: Path | None = None) -> str:
 # WHY:  Gives a new user a valid file with the household fields to fill in.
 NEW_WATCHLIST = (
     "# Your household's items (gitignored). See config/watchlist.example.yaml for all fields.\n"
-    "household:\n  province: \"\"        # 2-letter code in quotes, e.g. \"ON\"\n  kids_under_3: false\n"
+    'household:\n  province: ""        # 2-letter code in quotes, e.g. "ON"\n  kids_under_3: false\n'
     "watch_categories: []   # free text, e.g. [car seats, toys, e-bikes]\nitems: []\n"
 )
 
@@ -176,6 +176,7 @@ def _year(optional: bool):
         if not (v.isdigit() and 1950 <= int(v) <= 2100):
             raise ValueError("enter a 4-digit year, e.g. 2021" + (" (or leave it empty)" if optional else ""))
         return int(v)
+
     return check
 
 
@@ -203,8 +204,11 @@ def add_interactive() -> None:
     else:
         item["brand"] = input("Brand: ").strip()
         item["product"] = _ask("Product: ", _required) if not item["brand"] else input("Product: ").strip()
-        for key, prompt in (("model", "Model number (optional): "), ("upc", "UPC (optional): "),
-                            ("lot", "Lot code (optional): ")):
+        for key, prompt in (
+            ("model", "Model number (optional): "),
+            ("upc", "UPC (optional): "),
+            ("lot", "Lot code (optional): "),
+        ):
             value = input(prompt).strip()
             if value:
                 item[key] = value
@@ -224,9 +228,9 @@ def load_or_exit(path: Path) -> Watchlist:
     try:
         return load(path)
     except yaml.YAMLError as exc:
-        raise SystemExit(f"{path} isn't valid YAML: {exc}")
+        raise SystemExit(f"{path} isn't valid YAML: {exc}") from None
     except ValidationError as exc:
         problems = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
-        raise SystemExit(f"Problem in {path}: {problems}")
+        raise SystemExit(f"Problem in {path}: {problems}") from None
     except ValueError as exc:
-        raise SystemExit(f"Problem in {path}: {exc}")
+        raise SystemExit(f"Problem in {path}: {exc}") from None

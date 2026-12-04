@@ -238,11 +238,21 @@ The director follows a **fixed** five-step runbook: start N judges → `validate
 ```python
 # run.py (sketch)
 groups = [g for g, n in meta["pairs_by_group"].items() if n]
-with ThreadPoolExecutor() as ex:                              # parallel judges, one claude -p each
-    list(ex.map(lambda g: _run_claude(run_dir, build_command(f"Your group is {g}…", mcp, agent="match-judge"), f"judge_{g}.jsonl", log), groups))
+with ThreadPoolExecutor() as ex:  # parallel judges, one claude -p each
+    list(
+        ex.map(
+            lambda g: _run_claude(
+                run_dir, build_command(f"Your group is {g}…", mcp, agent="match-judge"), f"judge_{g}.jsonl", log
+            ),
+            groups,
+        )
+    )
 retry_once([g for g in groups if not stages.validate_stage(r, "matches")["ok"]])
-if matches_or_worth: run_one("risk-analyst"); retry_once_if_missing("risk")
-run_one("action-writer");  retry_once_if_missing("report")
+if matches_or_worth:
+    run_one("risk-analyst")
+    retry_once_if_missing("risk")
+run_one("action-writer")
+retry_once_if_missing("report")
 ```
 
 - Each `claude -p` gets **only** its own agent's tools (`--allowedTools mcp__recallwatch__find_candidates mcp__recallwatch__save_stage` for judges). That's tighter than today, where the shared allow list gives every subagent `mcp__recallwatch__*`, scoped only by frontmatter.

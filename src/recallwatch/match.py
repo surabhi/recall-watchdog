@@ -33,10 +33,13 @@ def _norm_code(s: str) -> str:
 #       so it adds no fuzzy false alarms; it never removes or changes a match the matcher made.
 # WHO CALLS: pipeline.finish_matching, for item x recall pairs the matcher was asked to compare.
 def code_hit(item: Item, recall: Recall) -> str | None:
-    if item.category == "vehicle":       # a vehicle's `model` is its model name; vehicles match on make + year too
+    if item.category == "vehicle":  # a vehicle's `model` is its model name; vehicles match on make + year too
         return None
-    wanted = [(_norm_code(c), kind) for c, kind in ((item.upc, "upc"), (item.model, "model"), (item.lot, "lot"))
-              if len(_norm_code(c)) >= 4]
+    wanted = [
+        (_norm_code(c), kind)
+        for c, kind in ((item.upc, "upc"), (item.model, "model"), (item.lot, "lot"))
+        if len(_norm_code(c)) >= 4
+    ]
     if not wanted:
         return None
     for p in recall.products:
@@ -79,15 +82,18 @@ def outside_province(r: Recall, province_code: str) -> bool:
 #       `shown` maps recall id -> last_updated when last shown, so an updated recall can appear again.
 # WHO CALLS: pipeline.finish_matching, after the matcher's save, with the state's worth_shown map; the
 #       result goes into matches.json (worth_candidates) and is read back by stages.get_matches.
-def worth_knowing_candidates(recalls: dict[str, Recall], tagged_ids: list[str], paired: set[str],
-                             shown: dict[str, str | None]) -> list[Recall]:
+def worth_knowing_candidates(
+    recalls: dict[str, Recall], tagged_ids: list[str], paired: set[str], shown: dict[str, str | None]
+) -> list[Recall]:
     out = []
-    for rid in dict.fromkeys(tagged_ids):          # keep the matcher's order, drop repeats
+    for rid in dict.fromkeys(tagged_ids):  # keep the matcher's order, drop repeats
         r = recalls.get(rid)
         if r is None or rid in paired or r.severity_floor not in ("urgent", "high"):
             continue
         if rid in shown and shown[rid] == r.last_updated:
-            continue                               # this version was already shown as worth knowing
+            continue  # this version was already shown as worth knowing
         out.append(r)
-    out.sort(key=lambda r: (r.severity_floor != "urgent", -(int(r.last_updated.replace("-", "")) if r.last_updated else 0)))
+    out.sort(
+        key=lambda r: (r.severity_floor != "urgent", -(int(r.last_updated.replace("-", "")) if r.last_updated else 0))
+    )
     return out[:30]

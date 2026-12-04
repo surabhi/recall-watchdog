@@ -16,8 +16,9 @@ dependencies = [
 [project.scripts]
 recallwatch = "recallwatch.main:main"
 
-[dependency-groups]
-dev = ["pytest>=8", "rapidfuzz>=3.9"]   # rapidfuzz: scoring in the live receipt test
+[project.optional-dependencies]
+# pip install -e ".[dev]"   (rapidfuzz: scoring in the live receipt test; types-PyYAML: stubs for mypy)
+dev = ["pytest>=8", "rapidfuzz>=3.9", "ruff>=0.8", "mypy>=1.13", "types-PyYAML"]
 
 [build-system]
 requires = ["hatchling"]
@@ -28,3 +29,11 @@ packages = ["src/recallwatch"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["evals/.work"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

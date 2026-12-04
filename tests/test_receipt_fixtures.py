@@ -36,15 +36,21 @@ def test_expected_items_save_and_group_by_date(env):
     for day, exp in EXPECTED.items():
         if day.startswith("_"):
             continue
-        res = receipts.save(env, staged[day]["receipt_id"], {
-            "is_receipt": True, "store": exp["store"],
-            "items": [{"category": "food", "brand": b, "product": p} for b, p in exp["items"]]})
+        res = receipts.save(
+            env,
+            staged[day]["receipt_id"],
+            {
+                "is_receipt": True,
+                "store": exp["store"],
+                "items": [{"category": "food", "brand": b, "product": p} for b, p in exp["items"]],
+            },
+        )
         assert res["ok"] and res["purchase_date"] == day
-    today = date(2026, 12, 3)           # fixed date: the food items expire 183 days after purchase
+    today = date(2026, 12, 3)  # fixed date: the food items expire 183 days after purchase
     groups = receipts.by_date(today)
     assert [g["date"] for g in groups] == ["2026-11-29", "2026-11-22"]
     assert [len(g["items"]) for g in groups] == [18, 16]
     items, _ = receipts.active_items(today)
-    assert len(items) == 33          # Dairyland Skim Milk bought on both dates → checked once (latest)
+    assert len(items) == 33  # Dairyland Skim Milk bought on both dates → checked once (latest)
     milk = [i for i in items if i.product == "Skim Milk"][0]
     assert milk.purchased == "2026-11-29"

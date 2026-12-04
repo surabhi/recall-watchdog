@@ -76,8 +76,9 @@ def new_item_start(items: list[Item], known: set[str], today: date) -> date | No
 # REVIEW(H2): once a version is recorded as checked, existing items are never compared with it again, so a
 #       matcher miss is permanent. Mitigated, not solved: exact codes are also checked in code (_tripwire),
 #       and evals/run_matching_eval.py measures the matcher's recall; a miss with no code to match stays missed.
-def select_to_match(recalls: list[Recall], items: list[Item], checked: dict, known_items: set[str],
-                    today: date) -> list[tuple[Recall, bool]]:
+def select_to_match(
+    recalls: list[Recall], items: list[Item], checked: dict, known_items: set[str], today: date
+) -> list[tuple[Recall, bool]]:
     start = new_item_start(items, known_items, today)
     out = []
     for r in recalls:
@@ -93,9 +94,15 @@ def select_to_match(recalls: list[Recall], items: list[Item], checked: dict, kno
 #       left to the matcher instead (it is a new version, so it is in the catalog).
 # WHO CALLS: prepare (to include their recalls) and finish_matching (to add them as matches).
 def pending_writeups(st: dict, recalls: dict[str, Recall], item_ids: set[str]) -> list[dict]:
-    return [v for v in st["reported"].values()
-            if not v.get("written") and not v.get("dismissed") and v["item_id"] in item_ids
-            and v["recall_id"] in recalls and recalls[v["recall_id"]].last_updated == v.get("last_updated")]
+    return [
+        v
+        for v in st["reported"].values()
+        if not v.get("written")
+        and not v.get("dismissed")
+        and v["item_id"] in item_ids
+        and v["recall_id"] in recalls
+        and recalls[v["recall_id"]].last_updated == v.get("last_updated")
+    ]
 
 
 # WHAT: The code-only part before the agents. Downloads the index and every page in the window, applies
@@ -144,17 +151,23 @@ def prepare(run_dir: Path, wl: Watchlist, since: date, today: date, is_example: 
     (run_dir / "catalog.jsonl").write_text(catalog_text)
     (run_dir / "watchlist.json").write_text(wl.model_dump_json(indent=1))
     meta = {
-        "today": today.isoformat(), "since": since.isoformat(), "is_example": is_example,
-        "sources_ok": sources_ok, "recall_count": len(recalls),
-        "recalls_by_group": {g: sum(r.group == g for r in recalls) for g in GROUPS},   # metrics only
+        "today": today.isoformat(),
+        "since": since.isoformat(),
+        "is_example": is_example,
+        "sources_ok": sources_ok,
+        "recall_count": len(recalls),
+        "recalls_by_group": {g: sum(r.group == g for r in recalls) for g in GROUPS},  # metrics only
         "items_checked": len(wl.items),
-        "new_items": new_items if mark_new else [],     # the matcher's prompt splits items only when marked
+        "new_items": new_items if mark_new else [],  # the matcher's prompt splits items only when marked
         "recalls_to_match": len(to_match),
         "new_recalls": len(new_ids),
         "already_checked_recalls_skipped": len(recalls) - len(new_ids),
         "pending_writeups": len(pending),
         "catalog_chars": len(catalog_text),
-        "matches": 0, "matches_found": 0, "already_checked_pairs_skipped": 0, "worth_candidates": 0,
+        "matches": 0,
+        "matches_found": 0,
+        "already_checked_pairs_skipped": 0,
+        "worth_candidates": 0,
         "details_unavailable": sum(not r.details_available for r in recalls),
     }
     (run_dir / "meta.json").write_text(json.dumps(meta, indent=1))
@@ -183,7 +196,11 @@ def finish_matching(run_dir: Path) -> dict:
     tripwire = _tripwire(run_dir, wl, recalls, from_agent, meta) if agent_path.exists() else []
     from_agent |= {state.pair_key(m["item_id"], m["recall_id"]) for m in tripwire}
     pending = pending_writeups(st, recalls, {i.item_id for i in wl.items})
-    candidates = saved["matches"] + tripwire + [p for p in pending if state.pair_key(p["item_id"], p["recall_id"]) not in from_agent]
+    candidates = (
+        saved["matches"]
+        + tripwire
+        + [p for p in pending if state.pair_key(p["item_id"], p["recall_id"]) not in from_agent]
+    )
 
     matches: list[Match] = []
     skipped = 0
@@ -192,23 +209,41 @@ def finish_matching(run_dir: Path) -> dict:
         prev = st["reported"].get(state.pair_key(m["item_id"], r.recall_id))
         written_before = bool(prev and prev.get("written"))
         if written_before and prev.get("last_updated") == r.last_updated:
-            skipped += 1          # written up on an earlier run (open or dismissed) and the recall hasn't changed
+            skipped += 1  # written up on an earlier run (open or dismissed) and the recall hasn't changed
             continue
-        matches.append(Match(id=f"m{len(matches) + 1}", item_id=m["item_id"], recall_id=r.recall_id,
-                             verdict=m["verdict"], evidence_quote=m["evidence_quote"], reason=m["reason"],
-                             outside_province=match.outside_province(r, wl.household.province),
-                             updated=written_before))
+        matches.append(
+            Match(
+                id=f"m{len(matches) + 1}",
+                item_id=m["item_id"],
+                recall_id=r.recall_id,
+                verdict=m["verdict"],
+                evidence_quote=m["evidence_quote"],
+                reason=m["reason"],
+                outside_province=match.outside_province(r, wl.household.province),
+                updated=written_before,
+            )
+        )
 
     # Worth knowing: the recalls the matcher put in a watched category, minus anything it matched to an
     # item (new or already reported), anything below an urgent/high floor, and versions already shown.
     paired = {m["recall_id"] for m in candidates}
     tagged = [w["recall_id"] for w in saved.get("worth_knowing", [])]
     worth = [r.recall_id for r in match.worth_knowing_candidates(recalls, tagged, paired, st["worth_shown"])]
-    (run_dir / "matches.json").write_text(json.dumps(
-        {"matches": [m.model_dump() for m in matches], "worth_candidates": worth}, indent=1, ensure_ascii=False))
+    (run_dir / "matches.json").write_text(
+        json.dumps(
+            {"matches": [m.model_dump() for m in matches], "worth_candidates": worth}, indent=1, ensure_ascii=False
+        )
+    )
 
-    meta.update({"matches": len(matches), "matches_found": len(candidates), "tripwire_matches": len(tripwire),
-                 "already_checked_pairs_skipped": skipped, "worth_candidates": len(worth)})
+    meta.update(
+        {
+            "matches": len(matches),
+            "matches_found": len(candidates),
+            "tripwire_matches": len(tripwire),
+            "already_checked_pairs_skipped": skipped,
+            "worth_candidates": len(worth),
+        }
+    )
     (run_dir / "meta.json").write_text(json.dumps(meta, indent=1))
     return meta
 
@@ -234,12 +269,18 @@ def _tripwire(run_dir: Path, wl: Watchlist, recalls: dict[str, Recall], already:
             if state.pair_key(item.item_id, r.recall_id) in already:
                 continue
             if r.recall_id not in new_recalls and item.item_id not in new_items:
-                continue                     # compared on an earlier run
+                continue  # compared on an earlier run
             if text := match.code_hit(item, r):
-                out.append({"item_id": item.item_id, "recall_id": r.recall_id, "verdict": "confirmed",
-                            "evidence_quote": text,
-                            "reason": f"Code check: your item's code is listed in the recall ({text}). "
-                                      "The assistant didn't list this match; code added it."})
+                out.append(
+                    {
+                        "item_id": item.item_id,
+                        "recall_id": r.recall_id,
+                        "verdict": "confirmed",
+                        "evidence_quote": text,
+                        "reason": f"Code check: your item's code is listed in the recall ({text}). "
+                        "The assistant didn't list this match; code added it.",
+                    }
+                )
     return out
 
 
@@ -262,25 +303,39 @@ def record(run_dir: Path, written: bool, ctx: dict) -> None:
         if not r.details_available:
             tries = st["summary_tries"].get(rid, 0) + 1
             if tries < SUMMARY_TRIES:
-                st["summary_tries"][rid] = tries      # summary only: retry the full page a few times first
+                st["summary_tries"][rid] = tries  # summary only: retry the full page a few times first
                 continue
         st["checked"][rid] = version(r)
         st["summary_tries"].pop(rid, None)
 
     path = run_dir / "matches.json"
     matches = [Match.model_validate(m) for m in json.loads(path.read_text())["matches"]] if path.exists() else []
-    shown = {state.pair_key(item_id, recall_id): (e, title, url)
-             for e in ctx["entries"] for item_id, recall_id, title, url in e["matched"]}
+    shown = {
+        state.pair_key(item_id, recall_id): (e, title, url)
+        for e in ctx["entries"]
+        for item_id, recall_id, title, url in e["matched"]
+    }
     for m in matches:
         key = state.pair_key(m.item_id, m.recall_id)
         prev = st["reported"].get(key, {})
-        entry = {"item_id": m.item_id, "recall_id": m.recall_id,
-                 "last_updated": recalls[m.recall_id].last_updated, "dismissed": False}
+        entry = {
+            "item_id": m.item_id,
+            "recall_id": m.recall_id,
+            "last_updated": recalls[m.recall_id].last_updated,
+            "dismissed": False,
+        }
         if written:
             e, title, url = shown[key]
-            entry.update(written=True, item_label=e["item_label"], headline=e["headline"], severity=e["severity"],
-                         url=url, recall_title=title, last_reported=today,
-                         first_reported=prev.get("first_reported", today) if prev.get("written") else today)
+            entry.update(
+                written=True,
+                item_label=e["item_label"],
+                headline=e["headline"],
+                severity=e["severity"],
+                url=url,
+                recall_title=title,
+                last_reported=today,
+                first_reported=prev.get("first_reported", today) if prev.get("written") else today,
+            )
         else:
             entry.update(written=False, verdict=m.verdict, evidence_quote=m.evidence_quote, reason=m.reason)
         st["reported"][key] = entry
@@ -302,8 +357,11 @@ def record(run_dir: Path, written: bool, ctx: dict) -> None:
 def snapshot_open(run_dir: Path) -> list[dict]:
     items = {i.item_id for i in Watchlist.model_validate_json((run_dir / "watchlist.json").read_text()).items}
     path = run_dir / "matches.json"
-    current = {state.pair_key(m["item_id"], m["recall_id"])
-               for m in json.loads(path.read_text())["matches"]} if path.exists() else set()
+    current = (
+        {state.pair_key(m["item_id"], m["recall_id"]) for m in json.loads(path.read_text())["matches"]}
+        if path.exists()
+        else set()
+    )
     still = [v for k, v in state.open_matches().items() if v["item_id"] in items and k not in current]
     (run_dir / "open_matches.json").write_text(json.dumps(still, indent=1, ensure_ascii=False))
     return still

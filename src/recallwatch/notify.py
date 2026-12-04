@@ -28,9 +28,12 @@ def notify(message: str, report: Path, urgent: bool) -> None:
             subprocess.run(cmd, check=False, timeout=15)
         else:
             # Double quotes would end the AppleScript string literal, so swap them for single quotes.
-            safe = message.replace('"', "'")   # REVIEW(L11): a trailing backslash still breaks the string
+            safe = message.replace('"', "'")  # REVIEW(L11): a trailing backslash still breaks the string
             sound = ' sound name "Sosumi"' if urgent else ""
-            subprocess.run(["osascript", "-e", f'display notification "{safe}" with title "Recall Watchdog"{sound}'],
-                           check=False, timeout=15)
+            subprocess.run(
+                ["osascript", "-e", f'display notification "{safe}" with title "Recall Watchdog"{sound}'],
+                check=False,
+                timeout=15,
+            )
     except (OSError, subprocess.SubprocessError):
         pass

@@ -41,13 +41,26 @@ ORG_TO_GROUP: dict[str, Group] = {
 # WHY:  Provinces drive the "sold outside your province" flag.
 # REVIEW(U6): duplicates schemas.PROVINCES.values(); derive it from there plus the two "National" values.
 PROVINCES = [
-    "British Columbia", "Alberta", "Saskatchewan", "Manitoba", "Ontario", "Quebec",
-    "New Brunswick", "Nova Scotia", "Prince Edward Island", "Newfoundland and Labrador",
-    "Yukon", "Northwest Territories", "Nunavut", "National", "Possibly National",
+    "British Columbia",
+    "Alberta",
+    "Saskatchewan",
+    "Manitoba",
+    "Ontario",
+    "Quebec",
+    "New Brunswick",
+    "Nova Scotia",
+    "Prince Edward Island",
+    "Newfoundland and Labrador",
+    "Yukon",
+    "Northwest Territories",
+    "Nunavut",
+    "National",
+    "Possibly National",
 ]
 
 
 # ---------------- index ----------------
+
 
 # WHAT: The full JSON index (~16 MB, ~34k recalls): the cached copy if it is younger than
 #       index_max_age_hours, else a conditional download (If-None-Match / If-Modified-Since) that returns
@@ -66,11 +79,14 @@ def fetch_index(client: httpx.Client) -> list[dict]:
     headers = {}
     if cache.exists() and tags.exists():
         saved = json.loads(tags.read_text())
-        headers = {k: v for k, v in (("If-None-Match", saved.get("etag")),
-                                     ("If-Modified-Since", saved.get("last_modified"))) if v}
+        headers = {
+            k: v
+            for k, v in (("If-None-Match", saved.get("etag")), ("If-Modified-Since", saved.get("last_modified")))
+            if v
+        }
     resp = client.get(config.HC_INDEX_URL, timeout=120, headers=headers)
     if resp.status_code == 304:
-        cache.touch()                                  # still current: restart the max-age clock
+        cache.touch()  # still current: restart the max-age clock
         return json.loads(cache.read_text())
     resp.raise_for_status()
     data = resp.json()
@@ -107,6 +123,7 @@ def publisher_for(entry: dict) -> str:
 
 
 # ---------------- detail pages ----------------
+
 
 # WHAT: Fetch a recall's detail page, cached by NID + last-updated date, pausing between requests;
 #       None on HTTP failure.
@@ -170,9 +187,18 @@ def _inline_fields(scope: Tag) -> dict[str, list[str]]:
 # WHAT: Headings in the "Additional information" section that start a new field.
 # WHY:  That section is plain text, not labeled fields, so it's split on these known headings.
 DETAIL_LABELS = [
-    "Original published date:", "Alert / recall type", "Category", "Companies",
-    "Published by", "Audience", "Distribution", "Recall class", "Recall date",
-    "Identification number", "Background", "Details",
+    "Original published date:",
+    "Alert / recall type",
+    "Category",
+    "Companies",
+    "Published by",
+    "Audience",
+    "Distribution",
+    "Recall class",
+    "Recall date",
+    "Identification number",
+    "Background",
+    "Details",
 ]
 
 
@@ -294,9 +320,7 @@ def parse_detail(html: str, entry: dict) -> Recall:
     raw_text = raw_text.split("Get notified Receive emails")[0]
 
     brands = fields.get("Brand(s)", [])
-    provinces = fields.get("Distribution") or [
-        p for p in PROVINCES if p in info.get("Distribution", "")
-    ]
+    provinces = fields.get("Distribution") or [p for p in PROVINCES if p in info.get("Distribution", "")]
     phones = sorted({_clean(m.group(0)) for m in PHONE_RE.finditer(raw_text)})
     recall_class = (entry.get("Recall class") or "").strip() or info.get("Recall class") or None
     if recall_class in ("", "--"):
@@ -329,7 +353,7 @@ def parse_detail(html: str, entry: dict) -> Recall:
         vehicles=vehicles,
         published=(info.get("Original published date") or None),
         last_updated=entry.get("Last updated"),
-        details_available=True,   # REVIEW(T13): True even if no expected section was found on the page
+        details_available=True,  # REVIEW(T13): True even if no expected section was found on the page
         raw_text=raw_text[:12000],
     )
 

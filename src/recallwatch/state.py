@@ -37,8 +37,15 @@ SOURCE = "Health Canada / CFIA / Transport Canada"
 # WHY:  The first run, and the base every older file is migrated into.
 # WHO CALLS: load, _migrate.
 def _empty() -> dict:
-    return {"version": 2, "last_success": {}, "known_items": [], "checked": {}, "summary_tries": {},
-            "reported": {}, "worth_shown": {}}
+    return {
+        "version": 2,
+        "last_success": {},
+        "known_items": [],
+        "checked": {},
+        "summary_tries": {},
+        "reported": {},
+        "worth_shown": {},
+    }
 
 
 # WHAT: Build a version-2 state from the version-1 files (state.json, seen.json, open_matches.json).
@@ -61,8 +68,13 @@ def _migrate(old_state: dict) -> dict:
     st["worth_shown"] = dict(seen.get("worth", {}))
     for key, last_updated in seen.get("matched", {}).items():
         item_id, recall_id = key.split("|", 1)
-        st["reported"][key] = {"item_id": item_id, "recall_id": recall_id, "last_updated": last_updated,
-                               "written": True, "dismissed": key not in opened}
+        st["reported"][key] = {
+            "item_id": item_id,
+            "recall_id": recall_id,
+            "last_updated": last_updated,
+            "written": True,
+            "dismissed": key not in opened,
+        }
     for key, o in opened.items():
         st["reported"].setdefault(key, {"last_updated": None}).update({**o, "written": True, "dismissed": False})
     for key, p in seen.get("pending", {}).items():
@@ -154,8 +166,12 @@ def dismiss(recall_id: str, item_id: str | None = None) -> int:
         st = load()
         n = 0
         for v in st["reported"].values():
-            if v.get("written") and not v.get("dismissed") and v["recall_id"] == recall_id \
-                    and (item_id is None or v["item_id"] == item_id):
+            if (
+                v.get("written")
+                and not v.get("dismissed")
+                and v["recall_id"] == recall_id
+                and (item_id is None or v["item_id"] == item_id)
+            ):
                 v["dismissed"] = True
                 n += 1
         save(st)
@@ -191,10 +207,10 @@ class RunLock:
             fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             self.file.close()
-            raise SystemExit("Another recallwatch run is in progress; try again when it has finished.")
+            raise SystemExit("Another recallwatch run is in progress; try again when it has finished.") from None
         self.file.seek(0)
         self.file.truncate()
-        self.file.write(str(os.getpid()))   # for a person looking at the file; not used by the lock
+        self.file.write(str(os.getpid()))  # for a person looking at the file; not used by the lock
         self.file.flush()
         return self
 

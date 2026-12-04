@@ -17,7 +17,7 @@ from pathlib import Path
 #       the root through the environment so the server finds the same config/, templates/ and prompts/.
 # REVIEW(L12): parents[2] is the repo only for an editable install (pip install -e).
 ROOT = Path(os.environ.get("RECALLWATCH_ROOT", Path(__file__).resolve().parents[2]))
-CONFIG_DIR = ROOT / "config"      # pipeline.toml, url_allowlist.txt, the watchlist files
+CONFIG_DIR = ROOT / "config"  # pipeline.toml, url_allowlist.txt, the watchlist files
 # WHAT: Where everything a run writes lives: data/ (state, receipt items, download cache), runs/ and
 #       output/. RECALLWATCH_HOME moves all three together (default: the project root).
 # WHY:  A test or experiment pointed at another home can't touch the user's real state, run folders or
@@ -26,10 +26,10 @@ CONFIG_DIR = ROOT / "config"      # pipeline.toml, url_allowlist.txt, the watchl
 HOME = Path(os.environ.get("RECALLWATCH_HOME", ROOT))
 DATA_DIR = Path(os.environ.get("RECALLWATCH_DATA_DIR", HOME / "data"))
 CACHE_DIR = DATA_DIR / "cache"
-RUNS_DIR = HOME / "runs"          # one folder per run: inputs, every agent stage, traces (auditable/replayable)
-OUTPUT_DIR = HOME / "output"      # the Markdown reports the user reads
-TEMPLATES_DIR = ROOT / "templates"   # report.md.j2 (rendered by code, not an agent)
-PROMPTS_DIR = ROOT / "prompts"       # the director's runbook
+RUNS_DIR = HOME / "runs"  # one folder per run: inputs, every agent stage, traces (auditable/replayable)
+OUTPUT_DIR = HOME / "output"  # the Markdown reports the user reads
+TEMPLATES_DIR = ROOT / "templates"  # report.md.j2 (rendered by code, not an agent)
+PROMPTS_DIR = ROOT / "prompts"  # the director's runbook
 
 # WHAT: The user's private watchlist, and the committed example used when it doesn't exist yet.
 # WHY:  The real watchlist is gitignored (privacy); the example lets a fresh clone run end-to-end.
@@ -43,10 +43,7 @@ USER_AGENT = "recall-watchdog/0.1 (open-source household recall checker)"
 
 # WHAT: The free open-data index of every Health Canada, CFIA and Transport Canada recall.
 # WHY:  A bulk download, not per-item searches, so agencies never learn what the household owns.
-HC_INDEX_URL = (
-    "https://recalls-rappels.canada.ca/sites/default/files/"
-    "opendata-donneesouvertes/HCRSAMOpenData.json"
-)
+HC_INDEX_URL = "https://recalls-rappels.canada.ca/sites/default/files/opendata-donneesouvertes/HCRSAMOpenData.json"
 # WHAT: The mandatory first action step for medicine / natural health product recalls.
 # WHY:  Hard safety rule: the report must never tell someone to stop a medicine on its own.
 #       stages._save_report rejects a report whose first step isn't exactly this sentence, or whose other

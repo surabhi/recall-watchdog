@@ -20,7 +20,9 @@ from .schemas import Item, Recall
 #       hc.py imports PHONE_RE from here, so phone numbers are found the same way in both places.
 PHONE_RE = re.compile(r"(?<!\d)(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?!\d)")
 # REVIEW(L13): bare domains are only recognized for .ca/.com/.org/.net/.gov.
-URL_RE = re.compile(r"(?:https?://|www\.)[^\s)\]>\"']+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:ca|com|org|net|gov)\b(?:/[^\s)\]>\"']*)?", re.I)
+URL_RE = re.compile(
+    r"(?:https?://|www\.)[^\s)\]>\"']+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:ca|com|org|net|gov)\b(?:/[^\s)\]>\"']*)?", re.I
+)
 DIGITS_RE = re.compile(r"\d[\d\s-]*\d|\d")
 
 
@@ -31,8 +33,8 @@ DIGITS_RE = re.compile(r"\d[\d\s-]*\d|\d")
 @lru_cache
 def allowlist() -> tuple[str, ...]:
     path = config.CONFIG_DIR / "url_allowlist.txt"
-    lines = [l.strip().lower() for l in path.read_text().splitlines()]
-    return tuple(l for l in lines if l and not l.startswith("#"))
+    lines = [line.strip().lower() for line in path.read_text().splitlines()]
+    return tuple(line for line in lines if line and not line.startswith("#"))
 
 
 # WHAT: Strip everything except digits.
@@ -61,15 +63,33 @@ def _domain(url: str) -> str:
 def source_text(recalls: list[Recall], item: Item | None) -> str:
     bits: list[str] = []
     for r in recalls:
-        bits += [r.title, r.url, r.raw_text, r.affected_text, r.issue, r.what_to_do,
-                 r.published or "", r.last_updated or "", r.official_class or "", " ".join(r.phones)]
+        bits += [
+            r.title,
+            r.url,
+            r.raw_text,
+            r.affected_text,
+            r.issue,
+            r.what_to_do,
+            r.published or "",
+            r.last_updated or "",
+            r.official_class or "",
+            " ".join(r.phones),
+        ]
         for p in r.products:
             bits += [p.brand, p.name, p.size, *p.upcs, *p.models, *p.codes]
         for v in r.vehicles:
             bits.append(f"{v.year or ''} {v.make} {v.model}")
     if item:
-        bits += [item.brand, item.product, item.model, item.upc, item.lot, item.make,
-                 str(item.year or ""), str(item.bought or "")]
+        bits += [
+            item.brand,
+            item.product,
+            item.model,
+            item.upc,
+            item.lot,
+            item.make,
+            str(item.year or ""),
+            str(item.bought or ""),
+        ]
     # " | " between fields so digits from two neighbouring fields never join into one number.
     return " | ".join(bits)
 
@@ -157,8 +177,9 @@ def is_medicine(recalls: list[Recall], item: Item | None) -> bool:
         return True
     for r in recalls:
         cat = (r.category + " " + r.organization).lower()
-        if r.group == "health" and ("drug" in cat or "natural health" in cat or "marketed health" in cat
-                                    or "controlled substances" in cat):
+        if r.group == "health" and (
+            "drug" in cat or "natural health" in cat or "marketed health" in cat or "controlled substances" in cat
+        ):
             return True
     return False
 
@@ -168,7 +189,9 @@ def is_medicine(recalls: list[Recall], item: Item | None) -> bool:
 #       must route that decision through a pharmacist or doctor (config.MEDICINE_STEP).
 STOP_MEDICINE_RE = re.compile(
     r"\b(stop (?:taking|using)|discontinue|do not (?:take|use)|don'?t (?:take|use)|"
-    r"throw (?:it |them |this )?away|dispose of|discard)\b", re.I)
+    r"throw (?:it |them |this )?away|dispose of|discard)\b",
+    re.I,
+)
 
 
 # WHAT: The stop/discard phrases in `text` that the recalls don't themselves use (case, curly apostrophes
@@ -183,6 +206,7 @@ def unsupported_stop_phrases(text: str, recalls: list[Recall]) -> list[str]:
     # WHO CALLS: unsupported_stop_phrases (this enclosing function), on both the recall and the report text.
     def norm(s: str) -> str:
         return re.sub(r"\s+", " ", s.replace("\u2019", "'")).lower()
+
     source = norm(" ".join(f"{r.what_to_do} {r.issue} {r.raw_text}" for r in recalls))
     found = [norm(m.group(0)) for m in STOP_MEDICINE_RE.finditer(norm(text))]
     return sorted({f for f in found if f not in source})

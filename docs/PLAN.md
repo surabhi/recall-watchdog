@@ -203,20 +203,20 @@ One file: the last complete download per source, item ids ever checked, checked 
 ## 6. Data contracts (`src/recallwatch/schemas.py`, Pydantic v2)
 
 ```python
-Recall        # recall_id "HC-<NID>", publisher HC|CFIA|TC, group consumer|food|health|vehicles, title, url,
-              # category, company, brands, issue, what_to_do, products[{brand,name,size,upcs,models,codes}],
-              # affected_text, provinces, phones, official_class, vehicles[{make,model,year}], published,
-              # last_updated, details_available, raw_text, severity_floor, floor_reason
-Item          # category, brand, product, model, upc, lot, make, year, bought, size, source watchlist|receipt,
-              # purchased, item_id
-AgentMatchesStage   # the matcher's save: matches[{item_id, recall_id, verdict, evidence_quote, reason}],
-                    # ruled_out[{item_id, recall_id, reason}], worth_knowing[{recall_id, category, reason}]
-Match         # matches.json, written by code: id "m1", item_id, recall_id, verdict, evidence_quote, reason,
-              # outside_province, updated
-RiskStage     # entries[{entry_id, match_ids, severity urgent|high|medium, severity_reason}],
-              # worth_knowing[{recall_id, severity urgent|high, reason}]
-ReportStage   # entries[{entry_id, headline, whats_wrong, is_mine_affected, what_to_do_now[],
-              # remedy, contact_phone, contact_url}], worth_knowing[{recall_id, headline, summary}]
+Recall  # recall_id "HC-<NID>", publisher HC|CFIA|TC, group consumer|food|health|vehicles, title, url,
+# category, company, brands, issue, what_to_do, products[{brand,name,size,upcs,models,codes}],
+# affected_text, provinces, phones, official_class, vehicles[{make,model,year}], published,
+# last_updated, details_available, raw_text, severity_floor, floor_reason
+Item  # category, brand, product, model, upc, lot, make, year, bought, size, source watchlist|receipt,
+# purchased, item_id
+AgentMatchesStage  # the matcher's save: matches[{item_id, recall_id, verdict, evidence_quote, reason}],
+# ruled_out[{item_id, recall_id, reason}], worth_knowing[{recall_id, category, reason}]
+Match  # matches.json, written by code: id "m1", item_id, recall_id, verdict, evidence_quote, reason,
+# outside_province, updated
+RiskStage  # entries[{entry_id, match_ids, severity urgent|high|medium, severity_reason}],
+# worth_knowing[{recall_id, severity urgent|high, reason}]
+ReportStage  # entries[{entry_id, headline, whats_wrong, is_mine_affected, what_to_do_now[],
+# remedy, contact_phone, contact_url}], worth_knowing[{recall_id, headline, summary}]
 ReceiptStage  # is_receipt, purchase_date, store, items[{category, brand, product, size}] (extra fields forbidden)
 ```
 

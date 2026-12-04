@@ -51,7 +51,9 @@ DATE_DIR = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 # WHY:  Lets users point at an existing folder (e.g. ~/Documents/Instacart); the env var is for tests.
 # WHO CALLS: purchases, undated_folders, show.
 def folder() -> Path:
-    value = os.environ.get("RECALLWATCH_RECEIPTS_DIR") or config.settings().get("receipts", {}).get("folder", "receipts")
+    value = os.environ.get("RECALLWATCH_RECEIPTS_DIR") or config.settings().get("receipts", {}).get(
+        "folder", "receipts"
+    )
     p = Path(value).expanduser()
     return p if p.is_absolute() else config.ROOT / p
 
@@ -131,7 +133,7 @@ def purchases() -> list[dict]:
         digest = hashlib.sha1("".join(sorted(_file_hash(f, cache) for f in p["files"])).encode()).hexdigest()
         p["receipt_id"] = digest[:12]
     live = {str(f.resolve()) for p in out for f in p["files"]}
-    cache = {k: v for k, v in cache.items() if k in live}      # forget deleted screenshots
+    cache = {k: v for k, v in cache.items() if k in live}  # forget deleted screenshots
     if out:
         state.write_atomic(HASHES, json.dumps(cache))
     return out
@@ -176,8 +178,9 @@ def stage(run_dir: Path, new: list[dict], log=print) -> list[dict]:
             ext = src.suffix.lower()
             if ext in (".heic", ".heif"):
                 target = dest / f"{n:02d}.jpg"
-                res = subprocess.run(["sips", "-s", "format", "jpeg", str(src), "--out", str(target)],
-                                     capture_output=True, text=True)
+                res = subprocess.run(
+                    ["sips", "-s", "format", "jpeg", str(src), "--out", str(target)], capture_output=True, text=True
+                )
                 if res.returncode != 0:
                     # REVIEW(M2): the rest of the purchase is still staged, and once saved it is marked
                     # "done" (its receipt_id includes this file), so this image is never read.
@@ -193,8 +196,15 @@ def stage(run_dir: Path, new: list[dict], log=print) -> list[dict]:
         # Last-resort purchase date (the earliest file modification time) when the folder has no date
         # and none is visible on the receipt.
         file_date = min(datetime.fromtimestamp(f.stat().st_mtime).date() for f in p["files"]).isoformat()
-        staged.append({"receipt_id": p["receipt_id"], "key": p["key"], "folder_date": p["folder_date"],
-                       "file_date": file_date, "paths": paths})
+        staged.append(
+            {
+                "receipt_id": p["receipt_id"],
+                "key": p["key"],
+                "folder_date": p["folder_date"],
+                "file_date": file_date,
+                "paths": paths,
+            }
+        )
     (run_dir / "receipts_pending.json").write_text(json.dumps(staged, indent=1))
     return staged
 
@@ -216,17 +226,32 @@ def save(run_dir: Path, receipt_id: str, data: dict) -> dict:
         return {"ok": False, "errors": ["is_receipt is true but no items were given"]}
     info = pending[receipt_id]
     # The folder name is the purchase date; otherwise the date on the receipt; otherwise the file date.
-    purchased = info["folder_date"] or (stage_.purchase_date.isoformat() if stage_.purchase_date else None) or info["file_date"]
+    purchased = (
+        info["folder_date"] or (stage_.purchase_date.isoformat() if stage_.purchase_date else None) or info["file_date"]
+    )
     items = [i for i in _read_json(ITEMS, []) if i.get("key") != info["key"] and i.get("receipt_id") != receipt_id]
     for it in stage_.items:
-        items.append({**it.model_dump(), "purchased": purchased, "key": info["key"],
-                      "receipt_id": receipt_id, "store": stage_.store})
+        items.append(
+            {
+                **it.model_dump(),
+                "purchased": purchased,
+                "key": info["key"],
+                "receipt_id": receipt_id,
+                "store": stage_.store,
+            }
+        )
     state.write_atomic(ITEMS, json.dumps(items, indent=1, ensure_ascii=False))
     index = _read_json(INDEX, {})
     index = {rid: v for rid, v in index.items() if v.get("key") != info["key"]}  # older versions of this folder
-    index[receipt_id] = {"key": info["key"], "status": "done", "is_receipt": stage_.is_receipt,
-                         "images": len(info["paths"]), "items": len(stage_.items), "purchased": purchased,
-                         "processed": date.today().isoformat()}
+    index[receipt_id] = {
+        "key": info["key"],
+        "status": "done",
+        "is_receipt": stage_.is_receipt,
+        "images": len(info["paths"]),
+        "items": len(stage_.items),
+        "purchased": purchased,
+        "processed": date.today().isoformat(),
+    }
     state.write_atomic(INDEX, json.dumps(index, indent=1))
     return {"ok": True, "receipt_id": receipt_id, "items_saved": len(stage_.items), "purchase_date": purchased}
 
@@ -239,8 +264,11 @@ def pending_status(run_dir: Path) -> dict:
     pending = _read_json(run_dir / "receipts_pending.json", [])
     index = _read_json(INDEX, {})
     done = [p["receipt_id"] for p in pending if index.get(p["receipt_id"], {}).get("status") == "done"]
-    return {"pending": [{"receipt_id": p["receipt_id"], "folder": p["key"], "images": p["paths"]} for p in pending],
-            "saved": done, "missing": [p["receipt_id"] for p in pending if p["receipt_id"] not in done]}
+    return {
+        "pending": [{"receipt_id": p["receipt_id"], "folder": p["key"], "images": p["paths"]} for p in pending],
+        "saved": done,
+        "missing": [p["receipt_id"] for p in pending if p["receipt_id"] not in done],
+    }
 
 
 # WHAT: How many days after purchase an item is checked: food 183, health 730, everything else forever.
@@ -291,8 +319,14 @@ def _check_until(raw: dict) -> str:
 #       Store and receipt ids are left out: they don't help matching and stay in receipt_items.json only.
 # WHO CALLS: active_items (items to check), by_date (to compute the same item_id `promote` uses).
 def _to_item(raw: dict) -> Item:
-    return Item(category=raw["category"], brand=raw["brand"], product=raw["product"], size=raw.get("size", ""),
-                source="receipt", purchased=raw["purchased"])
+    return Item(
+        category=raw["category"],
+        brand=raw["brand"],
+        product=raw["product"],
+        size=raw.get("size", ""),
+        source="receipt",
+        purchased=raw["purchased"],
+    )
 
 
 # WHAT: Unexpired receipt items, one per (category, brand, product), keeping the latest purchase; plus
@@ -331,9 +365,15 @@ def by_date(today: date | None = None) -> list[dict]:
         items = []
         for r in sorted(rows, key=lambda r: (r["category"], r["brand"], r["product"])):
             it = _to_item(r)
-            items.append({"item_id": _item_id(it), "category": r["category"],
-                          "label": " ".join(x for x in (r["brand"], r["product"], r.get("size", "")) if x),
-                          "until": _check_until(r), "expired": _expired(r, today)})
+            items.append(
+                {
+                    "item_id": _item_id(it),
+                    "category": r["category"],
+                    "label": " ".join(x for x in (r["brand"], r["product"], r.get("size", "")) if x),
+                    "until": _check_until(r),
+                    "expired": _expired(r, today),
+                }
+            )
         out.append({"date": day, "store": ", ".join(stores), "folder": key, "items": items})
     return out
 
@@ -350,7 +390,9 @@ def show(today: date | None = None) -> str:
         lines.append(f"⚠️  Folders without a YYYY-MM-DD date in the name (date taken from the receipt instead): {bad}")
     waiting = scan()
     if waiting:
-        lines.append(f"🕓 {len(waiting)} purchase folder(s) not read yet: {[p['key'] for p in waiting]} (read on the next run)")
+        lines.append(
+            f"🕓 {len(waiting)} purchase folder(s) not read yet: {[p['key'] for p in waiting]} (read on the next run)"
+        )
     if not groups:
         lines.append("No receipt items yet.")
     active = 0

@@ -26,8 +26,13 @@ from .schemas import Watchlist
 #       has nothing dangerous to call). "Task", the Agent tool's old name, is only ever denied.
 #       The deny list isn't redundant with dontAsk: an allow rule in the user's own settings could
 #       otherwise grant e.g. Bash, and an explicit deny wins.
-ALLOWED = ["Agent", "mcp__recallwatch__validate_stage", "mcp__recallwatch__get_matches",
-           "mcp__recallwatch__get_risk", "mcp__recallwatch__save_stage"]
+ALLOWED = [
+    "Agent",
+    "mcp__recallwatch__validate_stage",
+    "mcp__recallwatch__get_matches",
+    "mcp__recallwatch__get_risk",
+    "mcp__recallwatch__save_stage",
+]
 DENIED = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Read", "Glob", "Grep"]
 
 
@@ -37,14 +42,22 @@ DENIED = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "Web
 # WHO CALLS: run_matcher, run_agents and read_receipts, before each `claude -p` (only the first one writes).
 def write_mcp_config(run_dir: Path) -> Path:
     path = run_dir / "mcp.json"
-    if path.exists():                      # one per run folder; every session of the run uses the same one
+    if path.exists():  # one per run folder; every session of the run uses the same one
         return path
-    cfg = {"mcpServers": {"recallwatch": {
-        "command": sys.executable,
-        "args": ["-m", "recallwatch.mcp_server"],
-        "env": {"RECALLWATCH_RUN_DIR": str(run_dir.resolve()), "RECALLWATCH_ROOT": str(config.ROOT),
-                "RECALLWATCH_HOME": str(config.HOME), "RECALLWATCH_DATA_DIR": str(config.DATA_DIR)},
-    }}}
+    cfg = {
+        "mcpServers": {
+            "recallwatch": {
+                "command": sys.executable,
+                "args": ["-m", "recallwatch.mcp_server"],
+                "env": {
+                    "RECALLWATCH_RUN_DIR": str(run_dir.resolve()),
+                    "RECALLWATCH_ROOT": str(config.ROOT),
+                    "RECALLWATCH_HOME": str(config.HOME),
+                    "RECALLWATCH_DATA_DIR": str(config.DATA_DIR),
+                },
+            }
+        }
+    }
     path.write_text(json.dumps(cfg, indent=1))
     return path
 
@@ -57,10 +70,12 @@ def write_mcp_config(run_dir: Path) -> Path:
 def build_prompt(meta: dict) -> str:
     runbook = (config.PROMPTS_DIR / "director_runbook.md").read_text()
     matches = meta["matches"]
-    return (runbook
-            + "\n\n## This run\n"
-            + f"- Matches found by the recall-matcher: {matches}\n"
-            + f"- 'Worth knowing' candidates: {meta['worth_candidates']}\n")
+    return (
+        runbook
+        + "\n\n## This run\n"
+        + f"- Matches found by the recall-matcher: {matches}\n"
+        + f"- 'Worth knowing' candidates: {meta['worth_candidates']}\n"
+    )
 
 
 # WHAT: The `model:` from .claude/agents/<agent>.md frontmatter.
@@ -86,20 +101,37 @@ def agent_model(agent: str) -> str:
 #       overrides the agent file's model (used by the matching eval to compare models).
 # WHO CALLS: run_matcher (prompt via stdin), run_agents (director) and read_receipts.
 # REVIEW(M7): user-level settings (hooks, CLAUDE.md, memory) still load; add --setting-sources project.
-def build_command(prompt: str | None, mcp_path: Path, agent: str = "recall-director",
-                  allowed: list[str] | None = None, denied: list[str] | None = None,
-                  model: str | None = None) -> list[str]:
+def build_command(
+    prompt: str | None,
+    mcp_path: Path,
+    agent: str = "recall-director",
+    allowed: list[str] | None = None,
+    denied: list[str] | None = None,
+    model: str | None = None,
+) -> list[str]:
     s = config.settings()["agents"]
     return [
-        "claude", "-p", *([prompt] if prompt is not None else []),
-        "--agent", agent,
-        "--model", model or agent_model(agent),
-        "--mcp-config", str(mcp_path), "--strict-mcp-config",
-        "--permission-mode", "dontAsk",
-        "--allowedTools", *(allowed or ALLOWED),
-        "--disallowedTools", *(denied or DENIED),
-        "--max-budget-usd", str(s["max_budget_usd"]),
-        "--output-format", "stream-json", "--verbose",
+        "claude",
+        "-p",
+        *([prompt] if prompt is not None else []),
+        "--agent",
+        agent,
+        "--model",
+        model or agent_model(agent),
+        "--mcp-config",
+        str(mcp_path),
+        "--strict-mcp-config",
+        "--permission-mode",
+        "dontAsk",
+        "--allowedTools",
+        *(allowed or ALLOWED),
+        "--disallowedTools",
+        *(denied or DENIED),
+        "--max-budget-usd",
+        str(s["max_budget_usd"]),
+        "--output-format",
+        "stream-json",
+        "--verbose",
     ]
 
 
@@ -120,8 +152,10 @@ MATCHER_ALLOWED = ["mcp__recallwatch__recall_details", "mcp__recallwatch__save_s
 def run_matcher(run_dir: Path, log=print, model: str | None = None) -> dict:
     text = (run_dir / "catalog.jsonl").read_text()
     if len(text) > catalog.MAX_CATALOG_CHARS:
-        raise RuntimeError(f"the recall list is too large for one matching call ({len(text):,} characters); "
-                           "lower [window] first_run_days in config/pipeline.toml")
+        raise RuntimeError(
+            f"the recall list is too large for one matching call ({len(text):,} characters); "
+            "lower [window] first_run_days in config/pipeline.toml"
+        )
     wl = Watchlist.model_validate_json((run_dir / "watchlist.json").read_text())
     meta = json.loads((run_dir / "meta.json").read_text())
     n = len(text.splitlines()) if text else 0
@@ -156,12 +190,20 @@ def read_receipts(run_dir: Path, staged: list[dict], log=print) -> dict:
     denied = [t for t in DENIED if t != "Read"] + ["Agent", "Task"]
     blocks = []
     for r in staged:
-        when = f"purchase date {r['folder_date']} (from the folder name)" if r["folder_date"] else "date: read it from the receipt"
+        when = (
+            f"purchase date {r['folder_date']} (from the folder name)"
+            if r["folder_date"]
+            else "date: read it from the receipt"
+        )
         imgs = "\n".join(f"    - {p}" for p in r["paths"])
-        blocks.append(f"- receipt_id {r['receipt_id']} · folder '{r['key']}' · {when} · {len(r['paths'])} image(s):\n{imgs}")
-    prompt = ("Each receipt_id below is ONE purchase. Read all of its images together and save its products "
-              "once with save_receipt (one call per receipt_id). Then call receipts_status and fix anything missing.\n\n"
-              + "\n".join(blocks))
+        blocks.append(
+            f"- receipt_id {r['receipt_id']} · folder '{r['key']}' · {when} · {len(r['paths'])} image(s):\n{imgs}"
+        )
+    prompt = (
+        "Each receipt_id below is ONE purchase. Read all of its images together and save its products "
+        "once with save_receipt (one call per receipt_id). Then call receipts_status and fix anything missing.\n\n"
+        + "\n".join(blocks)
+    )
     cmd = build_command(prompt, mcp_path, agent="receipt-reader", allowed=allowed, denied=denied)
     return _run_claude(run_dir, cmd, "receipts_stream.jsonl", log)
 
@@ -186,9 +228,16 @@ def _run_claude(run_dir: Path, cmd: list[str], stream_name: str, log, stdin_text
     result: dict = {}
     err_path = run_dir / f"{stream_name}.stderr.txt"
     with open(run_dir / stream_name, "w") as stream_log, open(err_path, "w") as err_file:
-        proc = subprocess.Popen(cmd, cwd=config.ROOT, env=env, stdout=subprocess.PIPE, stderr=err_file,
-                                stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
-                                text=True, bufsize=1)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=config.ROOT,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=err_file,
+            stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+        )
         timed_out = threading.Event()
 
         # WHAT: Mark the timeout and kill claude.
@@ -209,7 +258,8 @@ def _run_claude(run_dir: Path, cmd: list[str], stream_name: str, log, stdin_text
                     proc.stdin.write(stdin_text)
                     proc.stdin.close()
                 except (BrokenPipeError, OSError):
-                    pass   # the process exited early; its exit code and stderr explain why
+                    pass  # the process exited early; its exit code and stderr explain why
+
             threading.Thread(target=_feed, daemon=True).start()
         try:
             assert proc.stdout is not None

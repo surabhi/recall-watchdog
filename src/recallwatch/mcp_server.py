@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 
 from mcp.server.mcpserver import MCPServer
-
 from pydantic import ValidationError
 
 from . import config, receipts, stages

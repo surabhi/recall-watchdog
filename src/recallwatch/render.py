@@ -21,7 +21,8 @@ from .schemas import SEV_RANK, Item, Recall
 ICONS = {"urgent": "🔴", "high": "🟠", "medium": "🟡", "info": "⚪"}
 LABELS = {"urgent": "URGENT", "high": "HIGH", "medium": "MEDIUM", "info": "INFO"}
 VERDICT_LABELS = {
-    "confirmed": "✅ Confirmed", "likely": "🟠 Likely",
+    "confirmed": "✅ Confirmed",
+    "likely": "🟠 Likely",
     "check_label": "🔍 Check your label",
 }
 
@@ -47,10 +48,16 @@ def _fallback_text(rs: list[dict], item: dict) -> dict:
     steps = ["Open the official notice below and follow its instructions."]
     if facts.is_medicine([Recall.model_validate(x) for x in rs], Item.model_validate(item)):
         steps.insert(0, config.MEDICINE_STEP)
-    return {"headline": r["title"][:140], "whats_wrong": (r["issue"] or "See the official notice.")[:500],
-            "is_mine_affected": "Compare your product with the affected products, codes and dates in the official notice.",
-            "what_to_do_now": steps, "remedy": "See the official notice",
-            "contact_phone": (r.get("phones") or [None])[0], "contact_url": None, "fallback": True}
+    return {
+        "headline": r["title"][:140],
+        "whats_wrong": (r["issue"] or "See the official notice.")[:500],
+        "is_mine_affected": "Compare your product with the affected products, codes and dates in the official notice.",
+        "what_to_do_now": steps,
+        "remedy": "See the official notice",
+        "contact_phone": (r.get("phones") or [None])[0],
+        "contact_url": None,
+        "fallback": True,
+    }
 
 
 # WHAT: Join meta, recalls, items, matches, risk and report into template data: one card per risk
@@ -93,18 +100,24 @@ def build_context(run_dir: Path) -> dict:
         vs = [{**p, "verdict_label": VERDICT_LABELS[p["verdict"]]} for p in ps]
         # The entry's confidence is its strongest verdict (confirmed > likely > check_label).
         best = min(vs, key=lambda v: ["confirmed", "likely", "check_label"].index(v["verdict"]))
-        entries.append({
-            **(text or _fallback_text(rs, item)),
-            "severity": sev, "icon": ICONS[sev], "severity_label": LABELS[sev],
-            "severity_reason": sev_reason,
-            "floor_reason": "; ".join(sorted({r["floor_reason"] for r in rs})),
-            "item_label": Item.model_validate(item).label(), "confidence": VERDICT_LABELS[best["verdict"]], "verdicts": vs,
-            "updated": any(p.get("updated") for p in ps),  # set by pipeline.finish_matching
-            "outside_province": any(p.get("outside_province") for p in ps),
-            "provinces": ", ".join(sorted({x for r in rs for x in r["provinces"]})),
-            "official_urls": [{"title": r["title"][:90], "url": r["url"]} for r in rs],
-            "matched": [(p["item_id"], r["recall_id"], r["title"], r["url"]) for p, r in zip(ps, rs)],
-        })
+        entries.append(
+            {
+                **(text or _fallback_text(rs, item)),
+                "severity": sev,
+                "icon": ICONS[sev],
+                "severity_label": LABELS[sev],
+                "severity_reason": sev_reason,
+                "floor_reason": "; ".join(sorted({r["floor_reason"] for r in rs})),
+                "item_label": Item.model_validate(item).label(),
+                "confidence": VERDICT_LABELS[best["verdict"]],
+                "verdicts": vs,
+                "updated": any(p.get("updated") for p in ps),  # set by pipeline.finish_matching
+                "outside_province": any(p.get("outside_province") for p in ps),
+                "provinces": ", ".join(sorted({x for r in rs for x in r["provinces"]})),
+                "official_urls": [{"title": r["title"][:90], "url": r["url"]} for r in rs],
+                "matched": [(p["item_id"], r["recall_id"], r["title"], r["url"]) for p, r in zip(ps, rs, strict=True)],
+            }
+        )
     entries.sort(key=lambda e: -SEV_RANK[e["severity"]])
 
     # Near misses the matcher ruled out (shown collapsed so a wrong "not mine" can be spotted).
@@ -112,18 +125,33 @@ def build_context(run_dir: Path) -> dict:
     for o in (_load(run_dir, "matches_agent") or {}).get("ruled_out", []):
         if o["item_id"] in items and o["recall_id"] in recalls:
             r = recalls[o["recall_id"]]
-            ruled_out.append({"item_label": Item.model_validate(items[o["item_id"]]).label(), "title": r["title"],
-                              "url": r["url"], "reason": o["reason"]})
+            ruled_out.append(
+                {
+                    "item_label": Item.model_validate(items[o["item_id"]]).label(),
+                    "title": r["title"],
+                    "url": r["url"],
+                    "reason": o["reason"],
+                }
+            )
 
-    still_open = sorted(_load(run_dir, "open_matches") or [], key=lambda o: (-SEV_RANK[o["severity"]], o["first_reported"]))
+    still_open = sorted(
+        _load(run_dir, "open_matches") or [], key=lambda o: (-SEV_RANK[o["severity"]], o["first_reported"])
+    )
     for o in still_open:
         o["icon"] = ICONS[o["severity"]]
 
     worth_sev = {w["recall_id"]: w["severity"] for w in risk.get("worth_knowing", [])}
     tags = {t["recall_id"]: t for t in (_load(run_dir, "matches_agent") or {}).get("worth_knowing", [])}
-    worth = [{**w, "icon": ICONS[worth_sev.get(w["recall_id"], "high")], "url": recalls[w["recall_id"]]["url"],
-              "category": tags.get(w["recall_id"], {}).get("category")}   # which watched category it's in
-             for w in report.get("worth_knowing", []) if w["recall_id"] in recalls]
+    worth = [
+        {
+            **w,
+            "icon": ICONS[worth_sev.get(w["recall_id"], "high")],
+            "url": recalls[w["recall_id"]]["url"],
+            "category": tags.get(w["recall_id"], {}).get("category"),
+        }  # which watched category it's in
+        for w in report.get("worth_knowing", [])
+        if w["recall_id"] in recalls
+    ]
 
     counts = {s: sum(e["severity"] == s for e in entries) for s in ("urgent", "high", "medium")}
     to_check = sum(1 for e in entries if "Check your label" in e["confidence"])
@@ -132,8 +160,15 @@ def build_context(run_dir: Path) -> dict:
         bits.append(f"🔍 {to_check} to check")
     if still_open:
         bits.append(f"📌 {len(still_open)} still open")
-    return {"meta": meta, "entries": entries, "worth": worth, "still_open": still_open, "ruled_out": ruled_out,
-            "any_fallback": any(e.get("fallback") for e in entries), "summary": " · ".join(bits)}
+    return {
+        "meta": meta,
+        "entries": entries,
+        "worth": worth,
+        "still_open": still_open,
+        "ruled_out": ruled_out,
+        "any_fallback": any(e.get("fallback") for e in entries),
+        "summary": " · ".join(bits),
+    }
 
 
 # WHAT: Render templates/report.md.j2 with build_context and collapse runs of blank lines.
@@ -142,8 +177,9 @@ def build_context(run_dir: Path) -> dict:
 #       that render nothing leave gaps.
 # WHO CALLS: main._finish, on every run (complete or failed), with the run's build_context.
 def render(run_dir: Path, ctx: dict | None = None) -> str:
-    env = Environment(loader=FileSystemLoader(config.TEMPLATES_DIR), trim_blocks=True, lstrip_blocks=True,
-                      keep_trailing_newline=True)
+    env = Environment(
+        loader=FileSystemLoader(config.TEMPLATES_DIR), trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True
+    )
     text = env.get_template("report.md.j2").render(**(ctx or build_context(run_dir)))
     return re.sub(r"\n{3,}", "\n\n", text)
 
