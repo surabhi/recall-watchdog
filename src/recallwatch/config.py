@@ -41,21 +41,12 @@ WATCHLIST_EXAMPLE = CONFIG_DIR / "watchlist.example.yaml"
 # Generic: never put a personal email address here.
 USER_AGENT = "recall-watchdog/0.1 (open-source household recall checker)"
 
-# WHAT: The three free open-data sources (Health Canada/CFIA JSON index, Transport Canada CSVs).
-# WHY:  Bulk downloads, not per-item searches, so agencies never learn what the household owns.
+# WHAT: The free open-data index of every Health Canada, CFIA and Transport Canada recall.
+# WHY:  A bulk download, not per-item searches, so agencies never learn what the household owns.
 HC_INDEX_URL = (
     "https://recalls-rappels.canada.ca/sites/default/files/"
     "opendata-donneesouvertes/HCRSAMOpenData.json"
 )
-# TC: a small daily file (last 60 days) and a ~200 MB monthly full file (only for older windows).
-TC_60DAY_URL = "https://opendatatc.tc.canada.ca/vrdb_60days_daily.csv"
-TC_FULL_URL = "https://opendatatc.tc.canada.ca/vrdb_full_monthly.csv"
-# WHAT: Fallback link for a CSV-sourced vehicle recall: its page in Transport Canada's recall database.
-# WHY:  The CSV has no URL column. The real recalls-rappels page address includes a make slug
-#       ("...-recall-2026440-toyota"), so it's taken from the Health Canada index when listed there
-#       (sources/hc.tc_recall_urls); this database page (checked: it shows the recall) covers the rest.
-TC_RECALL_PAGE = "https://wwwapps.tc.gc.ca/Saf-Sec-Sur/7/VRDB-BDRV/search-recherche/detail.aspx?lang=eng&rn={number}"
-
 # WHAT: The mandatory first action step for medicine / natural health product recalls.
 # WHY:  Hard safety rule: the report must never tell someone to stop a medicine on its own.
 #       stages._save_report rejects a report whose first step isn't exactly this sentence, or whose other

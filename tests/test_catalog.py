@@ -51,12 +51,17 @@ def test_every_catalog_value_passes_the_word_for_word_quote_check(tmp_path):
 
 
 def test_compact_recall_caps_long_product_lists_and_groups_vehicle_years():
-    r = Recall(recall_id="TC-1", publisher="TC", group="vehicles", title="t", url="u",
-               products=[Product(name=f"p{n}") for n in range(40)],
-               vehicles=[VehicleRow(make="HONDA", model="CR-V", year=y) for y in (2021, 2020, 2021)])
+    r = Recall(recall_id="HC-1", publisher="HC", group="consumer", title="t", url="u",
+               products=[Product(name=f"p{n}") for n in range(40)])
     d = catalog.compact_recall(r)
     assert len(d["products"]) == catalog.MAX_PRODUCTS and d["more_products"] == 40 - catalog.MAX_PRODUCTS
-    assert d["vehicles"] == {"HONDA CR-V": [2020, 2021]}
+    # A Transport Canada page gives the same rows as products, vehicles and affected text: sent once.
+    v = Recall(recall_id="HC-2", publisher="TC", group="vehicles", title="t", url="u",
+               products=[Product(brand="HONDA", name="CR-V", models=["CR-V"], codes=["2020", "2021"])],
+               affected_text="2021 | HONDA | CR-V, 2020 | HONDA | CR-V",
+               vehicles=[VehicleRow(make="HONDA", model="CR-V", year=y) for y in (2021, 2020, 2021)])
+    d = catalog.compact_recall(v)
+    assert d["vehicles"] == {"HONDA CR-V": [2020, 2021]} and "products" not in d and "affected_text" not in d
 
 
 def test_index_only_recall_is_marked_and_keeps_affected_text():

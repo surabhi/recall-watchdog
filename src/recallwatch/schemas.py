@@ -42,22 +42,23 @@ class Product(BaseModel):
 # WHAT: One make/model/year covered by a vehicle (or car-seat) recall.
 # WHY:  Vehicle matching is make + model + year, not brand text.
 #       Year is optional because some pages list a model without years.
-# WHO CALLS: built by sources.hc.parse_detail (seat/tire pages) and sources.tc.to_recalls (CSV rows).
+# WHO CALLS: built by sources.hc.parse_detail from Transport Canada pages ("YEAR | MAKE | MODEL" lists).
 class VehicleRow(BaseModel):
     make: str
     model: str
     year: int | None = None
 
 
-# WHAT: A normalized recall from any source (HC/CFIA page, HC index only, or TC CSV).
+# WHAT: A normalized recall (a recalls-rappels page, or the index summary only), from Health Canada, CFIA or
+#       Transport Canada.
 # WHY:  One shape for the matcher's catalog, the agents, the fact checker and the renderer. raw_text is the
 #       source of truth for evidence quotes and fact checks; severity_floor/floor_reason are set by
 #       severity.apply before agents see the recall; details_available=False marks a recall known only
 #       from the index summary (kept, never dropped).
-# WHO CALLS: built by sources.hc.parse_detail / from_index_only and sources.tc.to_recalls; re-loaded from
-#       runs/<run>/recalls.json by pipeline.finish_matching and stages.Run.
+# WHO CALLS: built by sources.hc.parse_detail / from_index_only; re-loaded from runs/<run>/recalls.json by
+#       pipeline.finish_matching and stages.Run.
 class Recall(BaseModel):
-    recall_id: str                       # "HC-83033" or "TC-2024304"
+    recall_id: str                       # "HC-83033" (the index NID, whichever agency published it)
     publisher: Literal["HC", "CFIA", "TC"]
     group: Group
     title: str
@@ -73,7 +74,6 @@ class Recall(BaseModel):
     provinces: list[str] = []
     phones: list[str] = []
     official_class: str | None = None    # "Class 1" … / "Type I" …
-    system: str = ""                     # TC system type (Brakes, Air bags…)
     vehicles: list[VehicleRow] = []
     published: str | None = None
     last_updated: str | None = None
@@ -332,29 +332,21 @@ class AgentMatchesStage(BaseModel):
     worth_knowing: list[WatchedRecall] = Field(default=[], max_length=60)
 
 
-# WHAT: A matched (item, recall) pair after code post-processing: a stable pair_id ("food-1"), the
-#       recall's group, and code facts (sold outside the province, recall updated since last reported).
-# WHY:  The risk-analyst, action-writer and renderer refer to matches by pair_id.
-#       Kept apart from the matcher's raw save so ids and code facts are never model output.
-# WHO CALLS: built by pipeline.finish_matching (written to pairs.json); re-loaded by stages.Run.
-class Pair(BaseModel):
-    pair_id: str
-    group: Group
+# WHAT: One match as the rest of the run sees it: the matcher's verdict, quote and reason, plus a run-local
+#       id ("m1") and code facts (sold outside the province, recall updated since last reported).
+# WHY:  One shape for the risk-analyst, action-writer and renderer, keyed by one id. The id and code facts
+#       are never model output. (Review O2: this replaced a Pair + MatchVerdict split across two files,
+#       numbered per source group, left over from the old per-group judges.)
+# WHO CALLS: built by pipeline.finish_matching (written to matches.json); re-loaded by stages.Run and render.
+class Match(BaseModel):
+    id: str
     item_id: str
     recall_id: str
-    outside_province: bool = False
-    updated: bool = False            # this item+recall was reported before, and the recall has changed since
-
-
-# WHAT: The matcher's verdict for a pair (stored in matches.json by pair_id).
-# WHY:  The shape the risk-analyst, the action-writer and the report read.
-#       Keyed by pair_id (not item/recall) so later stages need only one id.
-# WHO CALLS: built by pipeline.finish_matching (written to matches.json).
-class MatchVerdict(BaseModel):
-    pair_id: str
     verdict: Verdict
     evidence_quote: str
     reason: str
+    outside_province: bool = False
+    updated: bool = False            # this item+recall was reported before, and the recall has changed since
 
 
 # WHAT: The risk-analyst's grouping of matches into report entries, each with a severity.
@@ -363,7 +355,7 @@ class MatchVerdict(BaseModel):
 # WHO CALLS: validated as RiskStage.entries in stages._save_risk.
 class RiskEntry(BaseModel):
     entry_id: str
-    pair_ids: list[str] = Field(min_length=1)
+    match_ids: list[str] = Field(min_length=1)
     severity: Literal["urgent", "high", "medium"]   # "info" can never pass the floor check, so it isn't offered
     severity_reason: str
 

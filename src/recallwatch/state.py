@@ -1,148 +1,171 @@
-"""Long-lived state in data/ that carries over between runs (code only; agents never see these files).
+"""Long-lived state in data/state.json that carries over between runs (code only; agents never see it).
 
-state.json: last successful download date per source and every item id ever checked (drives the window).
-seen.json: recall versions already checked, matches reported or awaiting a write-up, worth-knowing shown.
-open_matches.json: reported, undismissed matches shown under "Still open". run.lock: one run at a time.
+One file (review O4: it replaced state.json + seen.json + open_matches.json, which tracked "reported" twice):
+
+    {"version": 2,
+     "last_success": {source: "YYYY-MM-DD" | null},    # last complete download per source
+     "known_items":  [item ids ever checked],
+     "checked":      {recall_id: version},              # recall versions compared with every known item
+     "summary_tries": {recall_id: n},                   # runs a summary-only recall has been matched
+     "reported":     {"item|recall": entry},            # every match: written up (open or dismissed) or pending
+     "worth_shown":  {recall_id: last_updated}}         # worth-knowing notes already shown
+
+A reported entry is {item_id, recall_id, last_updated, written, dismissed, ...}: written=False means the
+write-up failed and the next run redoes it (with the stored verdict, quote and reason); written=True holds the
+headline, severity and link shown under "Still open" until dismissed. data/run.lock: one run at a time.
 All writes go through write_atomic so a crash can't leave half a JSON file.
 """
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 from datetime import date
 
 from . import config
 
-# WHAT: data/state.json = {"last_success": {source name: date}, "items": [item ids ever checked]}.
-# WHY:  Each source's last fully successful download date sets where the next download window starts;
-#       item ids tell new items (checked against older recalls too) from known ones.
+# WHAT: data/state.json (see the module docstring), the files it replaced, and the one source name.
+# WHY:  Old files are migrated once on first load (and kept as *.bak), so an upgrade loses no history.
 STATE = config.DATA_DIR / "state.json"
-# WHAT: data/seen.json = {"recalls": {recall_id: version}   (versions already compared with every known item),
-#                         "matched": {"item|recall": last_updated} (matches already written up and reported),
-#                         "pending": {"item|recall": match}   (matched, but the write-up step failed),
-#                         "summary_tries": {recall_id: n}     (runs a summary-only recall has been matched),
-#                         "worth":   {recall_id: last_updated}}    (worth-knowing notes already shown).
-# WHY:  Weekly runs send the matcher only new or updated recalls and don't repeat reported matches, so
-#       steady-state runs cost little or no Claude usage. Reported matches stay visible through
-#       open_matches.json (below) until dismissed. "pending" lets a failed write-up be redone without
-#       matching again (review I2). The "pairs" key from the old code-prefilter design is ignored.
-SEEN = config.DATA_DIR / "seen.json"
+OLD_SEEN = config.DATA_DIR / "seen.json"
+OLD_OPEN = config.DATA_DIR / "open_matches.json"
+SOURCE = "Health Canada / CFIA / Transport Canada"
 
 
-# WHAT: The date the next download window should start from: the OLDEST per-source success date, or None
-#       if any source has never fully succeeded (first run, or that source has always failed).
-# WHY:  One window serves all sources, so it must reach back far enough for the source that is furthest
-#       behind. Recalls already checked are skipped by version (seen.json), so a wide window costs only
-#       cached downloads, not Claude usage (review B1). An old single-date file still reads correctly.
-# WHO CALLS: main._since, when no --since is given.
-def last_success(sources: list[str] | None = None) -> date | None:
-    if not STATE.exists():
-        return None
-    value = json.loads(STATE.read_text()).get("last_success")
-    if not value:
-        return None
-    if isinstance(value, str):                     # old format: one date for every source
-        return date.fromisoformat(value)
-    days = [value.get(s) for s in sources] if sources else list(value.values())
-    if not days or any(d is None for d in days):
+# WHAT: An empty version-2 state.
+# WHY:  The first run, and the base every older file is migrated into.
+# WHO CALLS: load, _migrate.
+def _empty() -> dict:
+    return {"version": 2, "last_success": {}, "known_items": [], "checked": {}, "summary_tries": {},
+            "reported": {}, "worth_shown": {}}
+
+
+# WHAT: Build a version-2 state from the version-1 files (state.json, seen.json, open_matches.json).
+# WHY:  The old per-source dates collapse into the one source (the oldest date, so nothing is skipped);
+#       reported-but-closed matches become dismissed entries, open ones stay open, pending ones stay pending.
+#       seen.json files from the even older design ("pairs" key) carried no reported matches and are ignored.
+# WHO CALLS: load, when state.json has no "version".
+def _migrate(old_state: dict) -> dict:
+    st = _empty()
+    last = old_state.get("last_success")
+    if isinstance(last, dict):
+        days = list(last.values())
+        last = None if not days or None in days else min(days)
+    st["last_success"] = {SOURCE: last} if last else {}
+    st["known_items"] = sorted(old_state.get("items", []))
+    seen = json.loads(OLD_SEEN.read_text()) if OLD_SEEN.exists() else {}
+    opened = json.loads(OLD_OPEN.read_text()) if OLD_OPEN.exists() else {}
+    st["checked"] = dict(seen.get("recalls", {}))
+    st["summary_tries"] = dict(seen.get("summary_tries", {}))
+    st["worth_shown"] = dict(seen.get("worth", {}))
+    for key, last_updated in seen.get("matched", {}).items():
+        item_id, recall_id = key.split("|", 1)
+        st["reported"][key] = {"item_id": item_id, "recall_id": recall_id, "last_updated": last_updated,
+                               "written": True, "dismissed": key not in opened}
+    for key, o in opened.items():
+        st["reported"].setdefault(key, {"last_updated": None}).update({**o, "written": True, "dismissed": False})
+    for key, p in seen.get("pending", {}).items():
+        st["reported"][key] = {**p, "written": False, "dismissed": False}
+    return st
+
+
+# WHAT: Read state.json (migrating version-1 files on the first call and renaming them to *.bak).
+# WHY:  The one reader of long-lived state; every other function here goes through it.
+# WHO CALLS: everything in this module, pipeline.prepare / finish_matching / record / snapshot_open.
+def load() -> dict:
+    raw = json.loads(STATE.read_text()) if STATE.exists() else None
+    if raw is not None and raw.get("version") == 2:
+        return {**_empty(), **raw}
+    if raw is None and not (OLD_SEEN.exists() or OLD_OPEN.exists()):
+        return _empty()
+    st = _migrate(raw or {})
+    save(st)
+    for old in (OLD_SEEN, OLD_OPEN):
+        if old.exists():
+            old.rename(old.with_name(old.name + ".bak"))
+    return st
+
+
+# WHAT: Write state.json atomically.
+# WHY:  Written only at the end of a run (and by dismiss), so a crash mid-run leaves the previous state.
+# WHO CALLS: load (after a migration), record_success, dismiss, pipeline.record.
+def save(st: dict) -> None:
+    write_atomic(STATE, json.dumps(st, indent=1, ensure_ascii=False))
+
+
+# WHAT: The oldest last-success date over all sources, or None if a source has never fully succeeded.
+# WHY:  Sets how far back the next download window reaches (main._since): a failed source's recalls are
+#       downloaded again from its last good date. Recalls already checked are skipped by version, so a wide
+#       window costs only cached downloads, not Claude usage.
+# WHO CALLS: main._since.
+def last_success() -> date | None:
+    days = list(load()["last_success"].values())
+    if not days or None in days:
         return None
     return min(date.fromisoformat(d) for d in days)
 
 
-# WHAT: Item ids that have been checked on some earlier successful run.
-# WHY:  A newly added item has never been compared with older recalls, so it gets the older recalls in its
-#       lookback too (pipeline.select_to_match); this set is how "new" is detected.
-# WHO CALLS: main._since and pipeline.prepare (new items), and record_success (to extend the set).
+# WHAT: Item ids that have been checked on some earlier run whose matching finished.
+# WHY:  A new item still has to be compared with the older recalls in its lookback
+#       (pipeline.select_to_match); this set is how "new" is detected.
+# WHO CALLS: pipeline.prepare.
 def known_items() -> set[str]:
-    if STATE.exists():
-        return set(json.loads(STATE.read_text()).get("items", []))
-    return set()
+    return set(load()["known_items"])
 
 
 # WHAT: After a run whose matching finished: add the run's items to the known set, and move each source
-#       that downloaded completely to `day`. A failed source keeps its old date.
-# WHY:  Review B1: progress is saved per source, so one failing source no longer stops the others (and the
-#       checked recalls, recorded separately in seen.json) from moving forward. Item ids are unioned (never
-#       replaced), so removing and re-adding an item doesn't re-trigger a full check.
+#       that downloaded completely to `day` (a failed source keeps its old date, or None).
+# WHY:  Review B1: progress is saved per source. Item ids are unioned, so removing and re-adding an item
+#       doesn't re-trigger a full check.
 # WHO CALLS: main._finish, last of the state updates.
 def record_success(day: date, item_ids: list[str], sources_ok: dict[str, bool]) -> None:
-    old = json.loads(STATE.read_text()) if STATE.exists() else {}
-    prev = old.get("last_success")
-    per_source = dict(prev) if isinstance(prev, dict) else ({s: prev for s in sources_ok} if prev else {})
+    st = load()
     for source, ok in sources_ok.items():
         if ok:
-            per_source[source] = day.isoformat()
+            st["last_success"][source] = day.isoformat()
         else:
-            per_source.setdefault(source, None)
-    items = sorted(known_items() | set(item_ids))
-    write_atomic(STATE, json.dumps({"last_success": per_source, "items": items}))
+            st["last_success"].setdefault(source, None)
+    st["known_items"] = sorted(set(st["known_items"]) | set(item_ids))
+    save(st)
 
 
-# WHAT: Read seen.json, filling in any missing keys (first run, or a file from the old design).
-# WHY:  Skips recall versions and matches already handled; filling defaults means callers never have to
-#       guard against a missing key.
-# WHO CALLS: pipeline.prepare (which recalls to match), pipeline.finish_matching (drop already-reported
-#       matches, already-shown worth-knowing recalls), pipeline.record_seen (to update it).
-def load_seen() -> dict:
-    seen = json.loads(SEEN.read_text()) if SEEN.exists() else {}
-    for key in ("recalls", "matched", "pending", "summary_tries", "worth"):
-        seen.setdefault(key, {})
-    return seen
-
-
-# WHAT: Persist seen.json.
-# WHY:  Written once per complete run, never mid-run, so a crash leaves the previous state intact.
-# WHO CALLS: pipeline.record_seen.
-def save_seen(seen: dict) -> None:
-    write_atomic(SEEN, json.dumps(seen, indent=1))
-
-
-# WHAT: Stable key for an (item, recall) pair in seen.json.
-# WHY:  pair_ids ("food-3") are numbered per run; item_id|recall_id is stable across runs, and is also
-#       the key of open_matches.json, so "reported" and "still open" refer to the same pair.
-# WHO CALLS: pipeline.finish_matching, record_seen, snapshot_open, record_open.
+# WHAT: Stable key for an (item, recall) pair.
+# WHY:  Match ids ("m1") are numbered per run; item_id|recall_id is stable across runs.
+# WHO CALLS: pipeline.finish_matching, record, snapshot_open.
 def pair_key(item_id: str, recall_id: str) -> str:
     return f"{item_id}|{recall_id}"
 
 
-# WHAT: data/open_matches.json = {"item|recall": {item_id, recall_id, item_label, headline, severity, url,
-#       recall_title, first_reported, last_reported}}: every match that has been reported and not dismissed.
-# WHY:  A recall doesn't stop mattering after one report. Open matches are shown under "Still open" on
-#       every later report (no Claude usage) until the user runs `recallwatch dismiss`.
-OPEN = config.DATA_DIR / "open_matches.json"
+# WHAT: Written-up, undismissed matches (the "Still open" list), as {"item|recall": entry}.
+# WHY:  A recall doesn't stop mattering after one report: these show on every later report until dismissed.
+# WHO CALLS: pipeline.snapshot_open, and tests.
+def open_matches() -> dict[str, dict]:
+    return {k: v for k, v in load()["reported"].items() if v.get("written") and not v.get("dismissed")}
 
 
-# WHAT: Read open_matches.json as {"item|recall": entry}; {} when it doesn't exist yet.
-# WHY:  The one reader for the "Still open" list, so every caller sees the same shape.
-# WHO CALLS: pipeline.snapshot_open, pipeline.record_open, dismiss, and main.main for `recallwatch open`.
-def load_open() -> dict[str, dict]:
-    return json.loads(OPEN.read_text()) if OPEN.exists() else {}
-
-
-# WHAT: Write open_matches.json atomically (non-ASCII kept readable).
-# WHY:  The user may open this file; a torn write would break every later run and `recallwatch open`.
-# WHO CALLS: pipeline.record_open (after a complete run) and dismiss.
-def save_open(open_matches: dict[str, dict]) -> None:
-    write_atomic(OPEN, json.dumps(open_matches, indent=1, ensure_ascii=False))
-
-
-# WHAT: Remove open matches for a recall (optionally only for one item); returns how many were removed.
-# WHY:  `recallwatch dismiss` — the user has dealt with it (checked the label, got a refund, threw it out).
-#       seen.json still records the match, so it comes back only if the recall is updated.
-# WHO CALLS: main.main for `recallwatch dismiss RECALL_ID [ITEM_ID]` (outside the run lock, see L3).
+# WHAT: Dismiss open matches for a recall (optionally only for one item); returns how many were dismissed.
+# WHY:  `recallwatch dismiss`: the user has dealt with it. The entry is kept (dismissed), so the match isn't
+#       reported again unless the recall is updated. Takes the run lock, so a dismiss can't be overwritten
+#       by a run that is saving state at the same moment (review L3).
+# WHO CALLS: main.main for `recallwatch dismiss RECALL_ID [ITEM_ID]`.
 def dismiss(recall_id: str, item_id: str | None = None) -> int:
-    open_matches = load_open()
-    keep = {k: v for k, v in open_matches.items()
-            if not (v["recall_id"] == recall_id and (item_id is None or v["item_id"] == item_id))}
-    save_open(keep)
-    return len(open_matches) - len(keep)
+    with RunLock():
+        st = load()
+        n = 0
+        for v in st["reported"].values():
+            if v.get("written") and not v.get("dismissed") and v["recall_id"] == recall_id \
+                    and (item_id is None or v["item_id"] == item_id):
+                v["dismissed"] = True
+                n += 1
+        save(st)
+        return n
 
 
 # WHAT: Write a file atomically: write a temp file next to it, then rename it over the target.
 # WHY:  A crash or Ctrl-C mid-write must not leave half a JSON file, which would crash every later run.
 #       A rename within one folder is atomic on macOS and Linux. Creates the parent folder on first use.
-# WHO CALLS: record_success, save_seen, save_open, receipts.save (receipt items), watchlist.append_item.
+# WHO CALLS: save, receipts (items, index, hash cache), watchlist.append_item.
 def write_atomic(path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -150,49 +173,32 @@ def write_atomic(path, text: str) -> None:
     tmp.replace(path)
 
 
-# WHAT: data/run.lock: held (with this process's id) for the whole of `recallwatch run`.
-# WHY:  Two overlapping runs (e.g. a scheduled run and a manual one) would race on seen.json, state.json
-#       and open_matches.json. A lock left behind by a crashed run is detected (its process is gone) and
-#       taken over.
+# WHAT: data/run.lock, held with flock for the whole of `recallwatch run` (and for a dismiss).
+# WHY:  Two overlapping runs (e.g. a scheduled run and a manual one) would race on state.json.
 LOCK = config.DATA_DIR / "run.lock"
 
 
-# WHAT: Context manager that holds data/run.lock (O_CREAT|O_EXCL, containing our pid) for the block and
-#       deletes it on exit. A lock whose pid is no longer running is treated as stale and replaced.
-# WHY:  Exclusive create is the portable "only one of us" primitive; storing the pid lets a crashed run's
-#       lock be recovered without asking the user to delete it.
-# WHO CALLS: main.main, around cmd_run (only `run` takes it; list/add/open/dismiss don't).
-# REVIEW(L4)/(U7): fcntl.flock would be shorter and is released by the OS on crash (no stale-lock or
-#       PID-reuse handling needed).
+# WHAT: Context manager holding an exclusive, non-blocking flock on data/run.lock; exits with a message if
+#       another process holds it. The file stays (only the lock is released).
+# WHY:  Review O8/L4: the OS drops a flock when the process dies, so there is no stale-lock or PID-reuse
+#       logic to get wrong (it replaced a PID file, where an empty file locked everyone out: B4).
+# WHO CALLS: main.main around cmd_run, and dismiss.
 class RunLock:
-    # WHAT: Take the lock, replacing a stale one; exit with a message if another live run holds it.
-    # WHY:  See the class comment. The loop retries after removing a stale lock.
-    # WHO CALLS: the `with state.RunLock():` statement in main.main.
     def __enter__(self):
         LOCK.parent.mkdir(parents=True, exist_ok=True)
-        while True:
-            try:
-                fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                try:
-                    pid = int(LOCK.read_text().strip() or 0)
-                    if pid <= 0:               # empty lock (crash before the pid was written): os.kill(0, 0)
-                        raise ProcessLookupError   # would signal our own process group and "succeed" (B4)
-                    os.kill(pid, 0)            # raises if that process no longer exists
-                except (ValueError, ProcessLookupError, FileNotFoundError):
-                    LOCK.unlink(missing_ok=True)   # stale lock from a crashed run
-                    continue
-                except PermissionError:
-                    pass                       # the process exists but belongs to someone else
-                raise SystemExit(f"Another recallwatch run is in progress (process {pid}). "
-                                 f"If it isn't, delete {LOCK}.")
-            with os.fdopen(fd, "w") as f:
-                f.write(str(os.getpid()))
-            return self
+        self.file = open(LOCK, "a+")
+        try:
+            fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.file.close()
+            raise SystemExit("Another recallwatch run is in progress; try again when it has finished.")
+        self.file.seek(0)
+        self.file.truncate()
+        self.file.write(str(os.getpid()))   # for a person looking at the file; not used by the lock
+        self.file.flush()
+        return self
 
-    # WHAT: Release the lock; never swallows an exception (returns False).
-    # WHY:  Runs on success, error or Ctrl-C, so a normal exit never leaves a lock behind.
-    # WHO CALLS: the `with` statement in main.main, when cmd_run returns or raises.
     def __exit__(self, *exc):
-        LOCK.unlink(missing_ok=True)
+        fcntl.flock(self.file, fcntl.LOCK_UN)
+        self.file.close()
         return False

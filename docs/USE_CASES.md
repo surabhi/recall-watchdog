@@ -1,5 +1,7 @@
 # Recall Watchdog: common use cases
 
+> **Out of date in places (2026-12-03).** The adversarial-review changes (`docs/ADVERSARIAL_REVIEW.md`, "Status") changed some of what's described here: vehicles now come from the recalls-rappels index and pages (no Transport Canada CSVs); there is one state file, `data/state.json` (no `seen.json` / `open_matches.json`); matches are one list `matches.json` with ids `m1…` (no `pairs.json`, no `food-1` ids); the window is always 90 days (no 7-day overlap); and `recallwatch open`, `receipts` and `clean` were removed. Where this document and the code disagree, the code and README are right.
+
 The five flows you'll meet most often, simplified from the full step-by-step diagrams in [SEQUENCE_DIAGRAMS.md](SEQUENCE_DIAGRAMS.md). Each diagram's source is also in `docs/diagrams/*.mmd`.
 
 > **Viewing in VS Code:** VS Code 1.121 and later draw Mermaid in the built-in Markdown preview (no extension needed). Open this file and press `Cmd+Shift+V`, or `Cmd+K V` for side by side. GitHub renders them too.

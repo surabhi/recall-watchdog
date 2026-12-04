@@ -1,7 +1,7 @@
 """Render the Markdown report and the notification headline (code, not an agent).
 
-build_context joins every file in one run folder (meta, recalls, pairs, matches, risk, report,
-open_matches) into template data; render fills templates/report.md.j2. Any match without agent text gets
+build_context joins every file in one run folder (meta, recalls, matches, risk, report, open_matches)
+into template data; render fills templates/report.md.j2. Any match without agent text gets
 a code-written fallback card, so no match can vanish. Reads only the run folder, so any run can be re-rendered.
 """
 
@@ -53,45 +53,44 @@ def _fallback_text(rs: list[dict], item: dict) -> dict:
             "contact_phone": (r.get("phones") or [None])[0], "contact_url": None, "fallback": True}
 
 
-# WHAT: Join meta, recalls, pairs, items, matches, risk and report into template data: one card per risk
+# WHAT: Join meta, recalls, items, matches, risk and report into template data: one card per risk
 #       entry (with the agent's text, the code-set icons, confidence, province/updated flags and official
 #       links), plus a code-written fallback card for every match no agent text covers; sorted by severity.
 #       Also: worth-knowing notes, matches still open from earlier runs, near misses the matcher ruled out,
 #       and a summary line.
 # WHY:  Code, not an agent, decides what's shown and adds the official URLs and evidence, so the layout
 #       and links can't be hallucinated, and every match the matcher found is always shown.
-# WHO CALLS: render (the report), headline (the notification), pipeline.record_open (stored headlines).
-# REVIEW(L7): called 3x per run (render, headline, record_open), each re-reading recalls.json.
+# WHO CALLS: main._finish, once per run; the result feeds render, headline and pipeline.record (stored
+#       headlines), so the three can't disagree and recalls.json is read once (review L7).
 def build_context(run_dir: Path) -> dict:
     meta = _load(run_dir, "meta")
     recalls = {r["recall_id"]: r for r in _load(run_dir, "recalls") or []}
-    pairs = {p["pair_id"]: p for pl in (_load(run_dir, "pairs") or {}).values() for p in pl}
     items = {i["item_id"]: i for i in (_load(run_dir, "watchlist") or {}).get("items", [])}
-    verdicts = {v["pair_id"]: v for v in (_load(run_dir, "matches") or {}).get("verdicts", [])}
+    matches = {m["id"]: m for m in (_load(run_dir, "matches") or {}).get("matches", [])}
     risk = _load(run_dir, "risk") or {"entries": [], "worth_knowing": []}
     report = _load(run_dir, "report") or {"entries": [], "worth_knowing": []}
     written = {e["entry_id"]: e for e in report["entries"]}
 
-    # Groups of pairs to show: each risk entry, then any matched pair no risk entry covers (fallback,
+    # Groups of matches to show: each risk entry, then any match no risk entry covers (fallback,
     # severity = the recall's code floor). A risk entry without report text also gets fallback text.
     groups: list[tuple[list[str], str, str, dict | None]] = []
     covered: set[str] = set()
     for re_ in risk["entries"]:
-        pids = [pid for pid in re_["pair_ids"] if pid in pairs and pid in verdicts]
-        if pids:
-            groups.append((pids, re_["severity"], re_["severity_reason"], written.get(re_["entry_id"])))
-            covered.update(pids)
-    for pid in verdicts:
-        if pid in pairs and pid not in covered:
-            floor = recalls[pairs[pid]["recall_id"]]["severity_floor"]
-            groups.append(([pid], floor, "Code minimum (the assistant didn't rate this match)", None))
+        mids = [mid for mid in re_.get("match_ids", []) if mid in matches]
+        if mids:
+            groups.append((mids, re_["severity"], re_["severity_reason"], written.get(re_["entry_id"])))
+            covered.update(mids)
+    for mid, m in matches.items():
+        if mid not in covered:
+            floor = recalls[m["recall_id"]]["severity_floor"]
+            groups.append(([mid], floor, "Code minimum (the assistant didn't rate this match)", None))
 
     entries = []
-    for pids, sev, sev_reason, text in groups:
-        ps = [pairs[pid] for pid in pids]
+    for mids, sev, sev_reason, text in groups:
+        ps = [matches[mid] for mid in mids]
         item = items[ps[0]["item_id"]]
         rs = [recalls[p["recall_id"]] for p in ps]
-        vs = [{**verdicts[p["pair_id"]], "verdict_label": VERDICT_LABELS[verdicts[p["pair_id"]]["verdict"]]} for p in ps]
+        vs = [{**p, "verdict_label": VERDICT_LABELS[p["verdict"]]} for p in ps]
         # The entry's confidence is its strongest verdict (confirmed > likely > check_label).
         best = min(vs, key=lambda v: ["confirmed", "likely", "check_label"].index(v["verdict"]))
         entries.append({
@@ -141,11 +140,11 @@ def build_context(run_dir: Path) -> dict:
 # WHY:  The report is the product; rendering it in code keeps it deterministic and keeps the disclaimer
 #       and source-failure warnings on every report. Blank-line runs are collapsed because Jinja blocks
 #       that render nothing leave gaps.
-# WHO CALLS: main._finish, on every run (complete or failed).
-def render(run_dir: Path) -> str:
+# WHO CALLS: main._finish, on every run (complete or failed), with the run's build_context.
+def render(run_dir: Path, ctx: dict | None = None) -> str:
     env = Environment(loader=FileSystemLoader(config.TEMPLATES_DIR), trim_blocks=True, lstrip_blocks=True,
                       keep_trailing_newline=True)
-    text = env.get_template("report.md.j2").render(**build_context(run_dir))
+    text = env.get_template("report.md.j2").render(**(ctx or build_context(run_dir)))
     return re.sub(r"\n{3,}", "\n\n", text)
 
 
@@ -154,9 +153,9 @@ def render(run_dir: Path) -> str:
 # WHY:  The urgent case plays a sound; a failed run or source must never be announced as "no recalls".
 #       Order matters: a real match is still announced even if a source failed.
 # WHO CALLS: main._finish (printed, and passed to notify.notify).
-def headline(run_dir: Path) -> tuple[str, bool]:
+def headline(run_dir: Path, ctx: dict | None = None) -> tuple[str, bool]:
     """Notification text and whether it's urgent."""
-    ctx = build_context(run_dir)
+    ctx = ctx or build_context(run_dir)
     meta = ctx["meta"]
     urgent = [e for e in ctx["entries"] if e["severity"] == "urgent"]
     if urgent:

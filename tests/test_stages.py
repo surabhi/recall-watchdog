@@ -1,4 +1,4 @@
-"""The code-side rules agents can't bypass: grounded matches, pair bookkeeping, severity floors,
+"""The code-side rules agents can't bypass: grounded matches, match bookkeeping, severity floors,
 fact checks and the medicine rule."""
 
 import json
@@ -56,41 +56,50 @@ def test_curly_quotes_and_spacing_still_count_as_word_for_word(run_dir):
     assert res["ok"], res
 
 
+def worth_candidates(run_dir):
+    return json.loads((run_dir / "matches.json").read_text())["worth_candidates"]
+
+
+def report_shown(st, key, last_updated, **kw):
+    st["reported"][key] = {"item_id": key.split("|")[0], "recall_id": key.split("|")[1],
+                           "last_updated": last_updated, "written": True, "dismissed": False, **kw}
+
+
 def test_empty_match_list_is_valid(run_dir):
     meta = save_and_finish(run_dir, [], worth=[CRIB_TAG])
-    assert meta["matches_found"] == 0 and sum(meta["pairs_by_group"].values()) == 0
-    assert json.loads((run_dir / "worth_candidates.json").read_text()) == ["HC-1"]
+    assert meta["matches_found"] == 0 and meta["matches"] == 0
+    assert worth_candidates(run_dir) == ["HC-1"]
 
 
 # ---------- code bookkeeping after the matcher ----------
 
-def test_finish_matching_numbers_pairs_flags_province_and_trims_worth(run_dir):
+def test_finish_matching_numbers_matches_flags_province_and_trims_worth(run_dir):
     meta = save_and_finish(run_dir, worth=[CRIB_TAG])
-    pairs = {p["pair_id"]: p for pl in json.loads((run_dir / "pairs.json").read_text()).values() for p in pl}
-    assert set(pairs) == {"food-1", "health-1", "consumer-1"}
-    assert pairs["food-1"]["outside_province"] is True           # sold in ON/QC, household in BC
-    assert pairs["health-1"]["outside_province"] is False        # province rule is food-only
-    assert meta["pairs_by_group"] == {"consumer": 1, "food": 1, "health": 1, "vehicles": 0}
-    assert json.loads((run_dir / "worth_candidates.json").read_text()) == []   # HC-1 is a match now
-    verdicts = json.loads((run_dir / "matches.json").read_text())["verdicts"]
-    assert {v["pair_id"] for v in verdicts} == set(pairs)
+    matches = {m["id"]: m for m in json.loads((run_dir / "matches.json").read_text())["matches"]}
+    assert set(matches) == {"m1", "m2", "m3"} and meta["matches"] == 3
+    assert matches["m1"]["recall_id"] == "HC-83033" and matches["m1"]["verdict"] == "likely"
+    assert matches["m1"]["outside_province"] is True           # sold in ON/QC, household in BC
+    assert matches["m2"]["outside_province"] is False          # province rule is food-only
+    assert worth_candidates(run_dir) == []                     # HC-1 is a match now
 
 
 def test_already_reported_match_is_skipped_but_updated_recall_is_shown(run_dir):
-    state.save_seen({"matched": {"item-0|HC-83033": "2026-12-01",       # same version: already reported
-                                 "item-1|HC-83023": "2026-11-01"}})     # older version: recall was updated
+    st = state.load()
+    report_shown(st, "item-0|HC-83033", "2026-12-01")      # same version: already reported
+    report_shown(st, "item-1|HC-83023", "2026-11-01")      # older version: recall was updated
+    state.save(st)
     meta = save_and_finish(run_dir)
-    pairs = [p for pl in json.loads((run_dir / "pairs.json").read_text()).values() for p in pl]
+    matches = json.loads((run_dir / "matches.json").read_text())["matches"]
     assert meta["already_checked_pairs_skipped"] == 1
-    assert {p["recall_id"] for p in pairs} == {"HC-83023", "HC-1"}
-    assert next(p for p in pairs if p["recall_id"] == "HC-83023")["updated"] is True
+    assert {m["recall_id"] for m in matches} == {"HC-83023", "HC-1"}
+    assert next(m for m in matches if m["recall_id"] == "HC-83023")["updated"] is True
 
 
-def test_record_seen_then_select_skips_checked_recalls_unless_items_are_new(run_dir):
+def test_record_then_select_skips_checked_recalls_unless_items_are_new(run_dir):
     save_and_finish(run_dir)
-    pipeline.record_seen(run_dir)
-    seen = state.load_seen()
-    assert seen["recalls"]["HC-83033"] == "2026-12-01" and "item-0|HC-83033" in seen["matched"]
+    pipeline.record(run_dir, True, render.build_context(run_dir))
+    st = state.load()
+    assert st["checked"]["HC-83033"] == "2026-12-01" and st["reported"]["item-0|HC-83033"]["written"]
     run = stages.Run(run_dir)
     recalls = run.recalls
     newer = recalls["HC-1"].model_copy(update={"last_updated": "2026-12-02"})
@@ -98,24 +107,24 @@ def test_record_seen_then_select_skips_checked_recalls_unless_items_are_new(run_
     items = list(run.items.values())
     ids = {i.item_id for i in items}
     today = date(2026, 12, 3)
-    got = pipeline.select_to_match(batch, items, seen, ids, today)
+    got = pipeline.select_to_match(batch, items, st["checked"], ids, today)
     assert [(r.recall_id, new) for r, new in got] == [("HC-1", True)]            # only the updated one
     watch = Item(category="toy", brand="New", product="thing", item_id="item-new")
-    got = pipeline.select_to_match(batch, items + [watch], seen, ids, today)       # new watchlist item → everything
+    got = pipeline.select_to_match(batch, items + [watch], st["checked"], ids, today)       # new watchlist item → everything
     assert [(r.recall_id, new) for r, new in got] == [("HC-83033", False), ("HC-83023", False), ("HC-1", True)]
 
 
 def test_new_receipt_item_only_reaches_back_30_days_before_its_purchase(run_dir):
     # Review I1: a first-time grocery product is compared with recalls from 30 days before it was bought,
     # not the whole 90-day window, and already-checked recalls are marked so known items skip them.
-    seen = {"recalls": {"HC-old": "2026-09-20", "HC-mid": "2026-11-10"}}
+    checked = {"HC-old": "2026-09-20", "HC-mid": "2026-11-10"}
     base = dict(publisher="HC", group="food", title="t", url="u")
     batch = [Recall(recall_id="HC-old", last_updated="2026-09-20", **base),
              Recall(recall_id="HC-mid", last_updated="2026-11-10", **base),
              Recall(recall_id="HC-new", last_updated="2026-12-02", **base)]
     known = Item(category="food", brand="PC", product="cookies", item_id="item-k")
     bought = Item(category="food", brand="PC", product="milk", source="receipt", purchased="2026-11-27", item_id="item-r")
-    got = pipeline.select_to_match(batch, [known, bought], seen, {"item-k"}, date(2026, 12, 3))
+    got = pipeline.select_to_match(batch, [known, bought], checked, {"item-k"}, date(2026, 12, 3))
     assert [(r.recall_id, new) for r, new in got] == [("HC-mid", False), ("HC-new", True)]
     text = catalog.build_catalog([r for r, _ in got], {"HC-new"})
     assert '"new": true' in text.splitlines()[1] and '"new"' not in text.splitlines()[0]
@@ -131,22 +140,38 @@ def test_summary_only_recall_counts_as_checked_after_three_tries(run_dir):
     recalls[2]["details_available"] = False                       # HC-1: summary only
     (run_dir / "recalls.json").write_text(json.dumps(recalls))
     save_and_finish(run_dir, [])
+    ctx = render.build_context(run_dir)
     for n in (1, 2):
-        pipeline.record_seen(run_dir)
-        assert "HC-1" not in state.load_seen()["recalls"] and state.load_seen()["summary_tries"]["HC-1"] == n
-    pipeline.record_seen(run_dir)
-    seen = state.load_seen()
-    assert seen["recalls"]["HC-1"] == "2026-11-30|summary" and "HC-1" not in seen["summary_tries"]
+        pipeline.record(run_dir, True, ctx)
+        assert "HC-1" not in state.load()["checked"] and state.load()["summary_tries"]["HC-1"] == n
+    pipeline.record(run_dir, True, ctx)
+    st = state.load()
+    assert st["checked"]["HC-1"] == "2026-11-30|summary" and "HC-1" not in st["summary_tries"]
     summary = Recall.model_validate(recalls[2])
-    assert pipeline.select_to_match([summary], [], seen, set(), date(2026, 12, 3)) == []
+    assert pipeline.select_to_match([summary], [], st["checked"], set(), date(2026, 12, 3)) == []
     full = summary.model_copy(update={"details_available": True})
-    assert [r.recall_id for r, _ in pipeline.select_to_match([full], [], seen, set(), date(2026, 12, 3))] == ["HC-1"]
+    assert [r.recall_id for r, _ in pipeline.select_to_match([full], [], st["checked"], set(), date(2026, 12, 3))] == ["HC-1"]
 
 
-def test_old_seen_file_format_is_ignored(run_dir):
-    state.SEEN.write_text(json.dumps({"pairs": {"item-0|HC-83033": "2026-12-01"}, "worth": {}}))
+def test_old_state_files_are_migrated_once(run_dir):
+    # Review O4: state.json + seen.json + open_matches.json became one file; old files are migrated.
+    state.STATE.write_text(json.dumps({"last_success": {"Health Canada / CFIA": "2026-11-20", "Transport Canada": "2026-11-27"},
+                                       "items": ["item-0"]}))
+    state.OLD_SEEN.write_text(json.dumps({"recalls": {"HC-83033": "2026-12-01"},
+                                          "matched": {"item-0|HC-83033": "2026-12-01", "item-1|HC-83023": "2026-12-01"},
+                                          "pairs": {"item-2|HC-1": "x"}, "worth": {"HC-1": "2026-11-30"}}))
+    state.OLD_OPEN.write_text(json.dumps({"item-0|HC-83033": {"item_id": "item-0", "recall_id": "HC-83033",
+                                                              "headline": "h", "severity": "medium", "url": "u",
+                                                              "first_reported": "2026-11-01"}}))
+    st = state.load()
+    assert st["version"] == 2 and st["known_items"] == ["item-0"] and st["checked"] == {"HC-83033": "2026-12-01"}
+    assert state.last_success() == date(2026, 11, 20)                    # the oldest source date
+    assert list(state.open_matches()) == ["item-0|HC-83033"]              # open stays open
+    assert st["reported"]["item-1|HC-83023"]["dismissed"] is True         # reported, no longer open
+    assert "item-2|HC-1" not in st["reported"] and st["worth_shown"] == {"HC-1": "2026-11-30"}
+    assert not state.OLD_SEEN.exists() and state.OLD_SEEN.with_name("seen.json.bak").exists()
     meta = save_and_finish(run_dir)
-    assert meta["already_checked_pairs_skipped"] == 0     # old candidate pairs don't hide new matches
+    assert meta["already_checked_pairs_skipped"] == 2                     # both already written up
 
 
 # ---------- severity floor and coverage ----------
@@ -155,12 +180,12 @@ def test_risk_rejects_severity_below_floor_and_requires_every_match(run_dir):
     save_and_finish(run_dir)
     r = stages.Run(run_dir)
     below = stages.save_stage(r, "risk", {"entries": [
-        {"entry_id": "e1", "pair_ids": ["food-1"], "severity": "medium", "severity_reason": "Class 3"},
-        {"entry_id": "e2", "pair_ids": ["health-1"], "severity": "medium", "severity_reason": "Type III"},
-        {"entry_id": "e3", "pair_ids": ["consumer-1"], "severity": "high", "severity_reason": "too low"}]})
+        {"entry_id": "e1", "match_ids": ["m1"], "severity": "medium", "severity_reason": "Class 3"},
+        {"entry_id": "e2", "match_ids": ["m2"], "severity": "medium", "severity_reason": "Type III"},
+        {"entry_id": "e3", "match_ids": ["m3"], "severity": "high", "severity_reason": "too low"}]})
     assert not below["ok"] and "below the code floor 'urgent'" in " ".join(below["errors"])
     missing = stages.save_stage(r, "risk", {"entries": [
-        {"entry_id": "e1", "pair_ids": ["food-1"], "severity": "medium", "severity_reason": "x"}]})
+        {"entry_id": "e1", "match_ids": ["m1"], "severity": "medium", "severity_reason": "x"}]})
     assert not missing["ok"] and "not in any entry" in " ".join(missing["errors"])
 
 
@@ -168,9 +193,9 @@ def test_report_fact_checks_and_medicine_rule_then_renders(run_dir):
     save_and_finish(run_dir)
     r = stages.Run(run_dir)
     assert stages.save_stage(r, "risk", {"entries": [
-        {"entry_id": "e1", "pair_ids": ["food-1"], "severity": "medium", "severity_reason": "Class 3"},
-        {"entry_id": "e2", "pair_ids": ["health-1"], "severity": "medium", "severity_reason": "Type III"},
-        {"entry_id": "e3", "pair_ids": ["consumer-1"], "severity": "urgent", "severity_reason": "crib"}]})["ok"]
+        {"entry_id": "e1", "match_ids": ["m1"], "severity": "medium", "severity_reason": "Class 3"},
+        {"entry_id": "e2", "match_ids": ["m2"], "severity": "medium", "severity_reason": "Type III"},
+        {"entry_id": "e3", "match_ids": ["m3"], "severity": "urgent", "severity_reason": "crib"}]})["ok"]
     food = {"entry_id": "e1", "headline": "PC graham cookies recalled", "whats_wrong": "Rancid.",
             "is_mine_affected": "Check UPC 0 60383 02484 0.", "what_to_do_now": ["Don't eat it."],
             "remedy": "Return to store.", "contact_phone": "1-800-555-0100", "contact_url": None}
@@ -216,9 +241,9 @@ def test_medicine_entry_cannot_add_a_stop_instruction_the_recall_doesnt_give(run
     save_and_finish(run_dir)
     r = stages.Run(run_dir)
     assert stages.save_stage(r, "risk", {"entries": [
-        {"entry_id": "e1", "pair_ids": ["food-1"], "severity": "medium", "severity_reason": "Class 3"},
-        {"entry_id": "e2", "pair_ids": ["health-1"], "severity": "medium", "severity_reason": "Type III"},
-        {"entry_id": "e3", "pair_ids": ["consumer-1"], "severity": "urgent", "severity_reason": "crib"}]})["ok"]
+        {"entry_id": "e1", "match_ids": ["m1"], "severity": "medium", "severity_reason": "Class 3"},
+        {"entry_id": "e2", "match_ids": ["m2"], "severity": "medium", "severity_reason": "Type III"},
+        {"entry_id": "e3", "match_ids": ["m3"], "severity": "urgent", "severity_reason": "crib"}]})["ok"]
 
     def entries(drug_steps, food_steps=("Don't eat it.",), drug_wrong="Foreign matter."):
         return {"entries": [
@@ -281,13 +306,16 @@ def test_worth_candidates_keep_only_serious_unshown_unmatched_tags(run_dir):
     # HC-83033 is a Class 3 (medium) recall: a tag can't promote it. HC-1 is urgent.
     food_tag = {"recall_id": "HC-83033", "category": "infant products", "reason": "lunch box packs"}
     save_and_finish(run_dir, [], worth=[food_tag, CRIB_TAG])
-    assert json.loads((run_dir / "worth_candidates.json").read_text()) == ["HC-1"]
-    state.save_seen({"worth": {"HC-1": "2026-11-30"}})                  # this version was already shown
+    assert worth_candidates(run_dir) == ["HC-1"]
+    st = state.load()
+    st["worth_shown"] = {"HC-1": "2026-11-30"}                         # this version was already shown
+    state.save(st)
     save_and_finish(run_dir, [], worth=[CRIB_TAG])
-    assert json.loads((run_dir / "worth_candidates.json").read_text()) == []
-    state.save_seen({"worth": {"HC-1": "2026-10-01"}})                  # an older version was shown
+    assert worth_candidates(run_dir) == []
+    st["worth_shown"] = {"HC-1": "2026-10-01"}                         # an older version was shown
+    state.save(st)
     save_and_finish(run_dir, [], worth=[CRIB_TAG])
-    assert json.loads((run_dir / "worth_candidates.json").read_text()) == ["HC-1"]
+    assert worth_candidates(run_dir) == ["HC-1"]
 
 
 def test_watched_category_reaches_the_analyst_and_the_report(run_dir):

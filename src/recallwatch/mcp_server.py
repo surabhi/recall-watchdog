@@ -21,26 +21,21 @@ from . import config, receipts, stages
 mcp = MCPServer("recallwatch")
 
 
-# WHAT: The current run folder (recalls, catalog ids, pairs, watchlist), loaded once per server process and
-#       reloaded only if pairs.json or worth_candidates.json changes. Stage files (matches, risk, report) are
-#       always read fresh by Run.load.
-# WHY:  recalls.json is ~2 MB and validating every recall takes time; reloading it on every tool call made
-#       each call slow. Each `claude -p` call starts its own server, so the cache never outlives a step.
-_cache: dict = {}
-
-
-# WHAT: The stages.Run for the current run folder, rebuilt only when the folder or the mtime of pairs.json /
-#       worth_candidates.json changes (see _cache above).
-# WHY:  Those two files change once mid-run (finish_matching rewrites them before the director starts); the
-#       mtime key picks that up without re-validating 2 MB of recalls on every tool call.
+# WHAT: The stages.Run for this server's run folder, loaded on the first tool call and kept for the life of
+#       the process. Stage files (matches_agent, risk, report) are always read fresh by Run.load.
+# WHY:  recalls.json can be large and validating every recall takes time, so reloading it per tool call made
+#       each call slow. Each `claude -p` session starts its own server, and nothing the Run caches changes
+#       during a session (matches.json is written between the matcher's session and the director's), so no
+#       invalidation is needed (review O5: an mtime-keyed cache here never fired).
 # WHO CALLS: recall_details, get_matches, get_risk, save_stage, validate_stage (every run-scoped tool).
+_RUN: stages.Run | None = None
+
+
 def _run() -> stages.Run:
-    run_dir = config.run_dir_from_env()
-    key = (str(run_dir), *((run_dir / f).stat().st_mtime_ns if (run_dir / f).exists() else 0
-                           for f in ("pairs.json", "worth_candidates.json")))
-    if _cache.get("key") != key:
-        _cache.update(key=key, run=stages.Run(run_dir))
-    return _cache["run"]
+    global _RUN
+    if _RUN is None:
+        _RUN = stages.Run(config.run_dir_from_env())
+    return _RUN
 
 
 # WHAT: Accept the stage payload as a JSON string (or an already-parsed dict).

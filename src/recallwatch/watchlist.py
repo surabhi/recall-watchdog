@@ -20,10 +20,10 @@ from .schemas import Item, Watchlist
 
 # WHAT: Stable item id from the item's identifying fields (category, brand, product, model, make, year).
 # WHY:  The watchlist YAML has no ids. Hashing the fields gives the same id across runs (needed for
-#       seen.json and new-item detection), and the same product from a receipt and the watchlist
+#       state.json and new-item detection), and the same product from a receipt and the watchlist
 #       collapses into one item. Editing an item's fields makes it a "new" item (full 90-day check).
 # WHO CALLS: load, merge_receipt_items, append_item (duplicate check), receipts.by_date and
-#       receipts.promote (the ids shown by `recallwatch receipts`).
+#       receipts.promote (the ids shown by `recallwatch list`).
 # REVIEW(L9): upc/lot aren't in the id, so adding a UPC doesn't re-check recalls already seen.
 def _item_id(item: Item) -> str:
     key = "|".join(
@@ -99,53 +99,39 @@ def show(wl: Watchlist, is_example: bool) -> str:
 CATEGORIES = list(Item.model_fields["category"].annotation.__args__)  # type: ignore[union-attr]
 
 
-# WHAT: Append one item to watchlist.yaml by inserting YAML text at the end of the `items:` list (creating
-#       the file if needed), keeping the item list's indentation. Returns a message; an item already on the
-#       watchlist (same item id) isn't added twice. The result is re-parsed and checked before it's saved.
-# WHY:  Used by `add` and `promote`. Inserting text instead of re-dumping the whole file keeps the user's
-#       comments and layout, and the check means a file in an unexpected shape is never damaged.
+# WHAT: Append one item to watchlist.yaml (creating the file if needed) as YAML text at the end of the file,
+#       using the indentation of the existing items. Returns a message; an item already on the watchlist
+#       (same item id) isn't added twice. If `items:` isn't the file's last section, nothing is changed and
+#       the YAML to paste is printed instead. The result is re-parsed and checked before it's saved.
+# WHY:  Used by `add` and `promote`. Appending text instead of re-dumping the whole file keeps the user's
+#       comments and layout; both templates end with `items:`, so the simple case is the normal one
+#       (review O7: this replaced ~45 lines of insertion logic for files in any order).
 # WHO CALLS: add_interactive (`recallwatch add`) and receipts.promote (`recallwatch promote`).
-# REVIEW(U5): ruamel.yaml's round-trip mode would replace the hand-rolled text insertion below.
 def append_item(item: dict, path: Path | None = None) -> str:
     path = path or config.WATCHLIST
     if not path.exists():
         path.write_text(NEW_WATCHLIST)
     text = path.read_text()
     before = Watchlist.model_validate(yaml.safe_load(text) or {})
-    new_id = _item_id(Item.model_validate(item))
-    if any(_item_id(i) == new_id for i in before.items):
-        return f"Already on the watchlist: {Item.model_validate(item).label()}"
-
-    lines = text.splitlines(keepends=True)
-    if lines and not lines[-1].endswith("\n"):
-        lines[-1] += "\n"
-    start = next((n for n, line in enumerate(lines) if re.match(r"^items:\s*(\[\s*\])?\s*(#.*)?$", line)), None)
-    indent, at = "  ", len(lines)
-    if start is None:
-        lines.append("items:\n")
-    else:
-        if "[" in lines[start]:
-            lines[start] = "items:\n"              # `items: []` -> block list
-        at = start + 1
-        for n in range(start + 1, len(lines)):
-            line = lines[n]
-            if line.strip() and not line[0].isspace() and not line.startswith(("-", "#")):
-                break                              # the next top-level key ends the list
-            if line.strip() and not line.lstrip().startswith("#"):
-                at = n + 1                         # insert after the last item line, before trailing comments
-        first = next((lines[n] for n in range(start + 1, at) if lines[n].lstrip().startswith("- ")), None)
-        if first is not None:
-            indent = first[: len(first) - len(first.lstrip())]
+    new = Item.model_validate(item)
+    if any(_item_id(i) == _item_id(new) for i in before.items):
+        return f"Already on the watchlist: {new.label()}"
     block = yaml.safe_dump([item], sort_keys=False, allow_unicode=True)
-    lines[at:at] = [indent + line + "\n" for line in block.splitlines()]
-    new_text = "".join(lines)
-
+    lines = text.rstrip("\n").split("\n")
+    keys = [n for n, line in enumerate(lines) if re.match(r"[A-Za-z_]\w*:", line)]
+    if not keys or not lines[keys[-1]].startswith("items:"):
+        raise SystemExit(f"`items:` isn't the last section of {path}; please add this under it by hand:\n{block}")
+    start = keys[-1]
+    if re.match(r"^items:\s*\[\s*\]", lines[start]):
+        lines[start] = "items:"                    # `items: []` -> block list
+    first = next((line for line in lines[start + 1:] if line.lstrip().startswith("- ")), "  - ")
+    indent = first[: len(first) - len(first.lstrip())]
+    new_text = "\n".join(lines + [indent + line for line in block.splitlines()]) + "\n"
     after = Watchlist.model_validate(yaml.safe_load(new_text) or {})
-    if [i.model_dump() for i in after.items] != [i.model_dump() for i in before.items] + [Item.model_validate(item).model_dump()] \
-            or after.household != before.household or after.watch_categories != before.watch_categories:
+    if len(after.items) != len(before.items) + 1 or after.items[-1] != new:
         raise SystemExit(f"Couldn't safely add the item to {path}; please add it by hand:\n{block}")
     state.write_atomic(path, new_text)
-    return f"Added {Item.model_validate(item).label()} to {path}"
+    return f"Added {new.label()} to {path}"
 
 
 # WHAT: The starting watchlist file for `add` / `promote` when none exists.

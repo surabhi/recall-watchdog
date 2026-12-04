@@ -1,5 +1,5 @@
-"""CLI: `recallwatch [run] [--since YYYY-MM-DD] [--dry-run] [--no-open]`, `recallwatch add`, `recallwatch list`,
-`recallwatch open`, `recallwatch dismiss RECALL_ID [ITEM_ID]`.
+"""CLI: `recallwatch [run] [--since YYYY-MM-DD] [--dry-run] [--no-open] [--no-receipts]`, `recallwatch add`,
+`recallwatch list`, `recallwatch promote ITEM_ID`, `recallwatch dismiss RECALL_ID [ITEM_ID]`.
 
 The `recallwatch` entry point (pyproject [project.scripts] -> main) and the run orchestrator: receipts ->
 watchlist -> prepare (code) -> recall-matcher -> recall-director -> report, state and notification.
@@ -17,26 +17,19 @@ from datetime import date, datetime, timedelta
 from . import config, notify, pipeline, receipts, render, run, stages, state, watchlist
 
 
-# WHAT: Pick the start of the recall window: --since if given; otherwise the full first-run window
-#       (90 days) on the first run or when new items were added; otherwise last success minus 7 days.
-# WHY:  Downloads only what's new, while the overlap catches notices published/updated late, and a
-#       newly added item still gets checked against the past 90 days of recalls.
-#       Items count as new against state.json, so adding an item widens just the next run.
+# WHAT: Pick the start of the download window: --since if given; otherwise the first-run window (90 days),
+#       reaching further back only if the source's last complete download is older than that.
+# WHY:  Review O1: which recalls the matcher sees is decided by version (pipeline.select_to_match), and the
+#       index, pages and TC records are cached, so a fixed 90-day download costs almost nothing. That replaced
+#       a second "what's new" mechanism (last success minus an overlap, widened for new items). A failed
+#       source keeps its old date, so its missed days are downloaded again.
 # WHO CALLS: cmd_run, after the watchlist (with receipt items) is loaded.
-# REVIEW(L2): a --since later than the last success still advances last_success, skipping the gap.
-# REVIEW(L14): an invalid --since prints a traceback (use type=date.fromisoformat in argparse).
-def _since(args, today: date, item_ids: list[str]) -> date:
+def _since(args, today: date) -> date:
     if args.since:
-        return date.fromisoformat(args.since)
+        return args.since
+    full = today - timedelta(days=config.settings()["window"]["first_run_days"])
     last = state.last_success()
-    w = config.settings()["window"]
-    new_items = set(item_ids) - state.known_items()
-    if last and new_items:
-        print(f"{len(new_items)} new watchlist item(s): checking the full {w['first_run_days']}-day window.")
-        return today - timedelta(days=w["first_run_days"])
-    if last:
-        return last - timedelta(days=w["overlap_days"])
-    return today - timedelta(days=w["first_run_days"])
+    return min(full, last) if last else full
 
 
 # WHAT: The main run: read new receipts -> load + merge the watchlist -> download and build the catalog
@@ -83,7 +76,7 @@ def cmd_run(args) -> int:
         wl = watchlist.merge_receipt_items(wl, r_items)
         if r_items:
             print(f"Including {len(r_items)} receipt item(s) ({expired} expired)")
-    since = _since(args, today, [i.item_id for i in wl.items])
+    since = _since(args, today)
     print(f"Recall Watchdog · {len(wl.items)} items{' (EXAMPLE watchlist)' if is_example else ''} · window {since} → {today}")
 
     # Step 3, code only: download, severity floors, compact catalog; writes the run folder the agents read.
@@ -123,7 +116,7 @@ def cmd_run(args) -> int:
     # there are new matches or worth-knowing candidates. If it fails, the report still shows every match
     # (code-written fallback cards); the matches are kept as pending, so the next run redoes only this step.
     written = True
-    has_matches = any(meta["pairs_by_group"].values())
+    has_matches = meta["matches"] > 0
     if has_matches or meta["worth_candidates"]:
         print("Rating severity and writing action steps (claude -p)…")
         try:
@@ -137,13 +130,13 @@ def cmd_run(args) -> int:
             written = False
             print(f"Agent run incomplete ({', '.join(missing)}); the report uses code-written entries, and the "
                   f"write-up is redone next run. Details: {run_dir / 'stream.jsonl'}", file=sys.stderr)
-            meta = {**meta, "agents_failed": True}   # for metrics.json (the template uses the fallback cards)
+            meta = {**meta, "agents_failed": True}   # for meta.json (the template uses the fallback cards)
 
     return _finish(args, run_dir, meta, wl, cost, ok=True, written=written)
 
 
 # WHAT: Sum cost, turns and duration across the matcher and director calls.
-# WHY:  metrics.json reports what a whole run used (on the subscription the dollar figure is notional,
+# WHY:  meta.json records what a whole run used (on the subscription the dollar figure is notional,
 #       but turns and duration still show regressions). Missing fields count as 0.
 # WHO CALLS: cmd_run, after run.run_matcher and after run.run_agents.
 def _add_cost(total: dict, result: dict) -> None:
@@ -152,37 +145,38 @@ def _add_cost(total: dict, result: dict) -> None:
 
 
 # WHAT: The end of every run, successful or not: snapshot still-open matches, write the report
-#       (output/<run stamp>.md plus output/latest.md) and metrics, record state if matching finished (ok),
-#       notify, then prune old run folders. Returns the exit code (0 only when matching and the write-up
-#       both finished).
+#       (output/<run stamp>.md plus output/latest.md), record state if matching finished (ok), notify, then
+#       prune old run folders. Costs go into meta.json (review O3: no separate metrics file). Returns the exit
+#       code (0 only when matching and the write-up both finished).
 # WHY:  The user always gets a report and a notification, even when an agent step failed. A failed run
 #       says so instead of looking like "no recalls". State is saved whenever matching finished, even if a
 #       source or the write-up failed (reviews B1, I2): checked recalls stay checked, unwritten matches are
 #       kept as pending, and only a failed source's window waits. One file per run means a second run on
-#       the same day can't overwrite an earlier report.
+#       the same day can't overwrite an earlier report. A --since run is a debugging run: recording it could
+#       mark a later start as covering days it never downloaded (review L2), so it records nothing.
 # WHO CALLS: cmd_run, on every exit path after the run folder exists (success, matching failed,
 #       director failed); not on --dry-run.
 def _finish(args, run_dir, meta: dict, wl, cost: dict, ok: bool, written: bool = True) -> int:
+    meta = {**meta, "agent_cost_usd": round(cost["total_cost_usd"], 4) or None,
+            "agent_turns": cost["num_turns"] or None, "agent_duration_ms": cost["duration_ms"] or None}
     (run_dir / "meta.json").write_text(json.dumps(meta, indent=1))
     pipeline.snapshot_open(run_dir)
-    report_text = render.render(run_dir)
+    ctx = render.build_context(run_dir)            # built once: report, notification and stored headlines
+    report_text = render.render(run_dir, ctx)
     config.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     out = config.OUTPUT_DIR / f"{run_dir.name}.md"
     out.write_text(report_text)
     (config.OUTPUT_DIR / "latest.md").write_text(report_text)
-    metrics = {**meta, "agent_cost_usd": round(cost["total_cost_usd"], 4) or None,
-               "agent_turns": cost["num_turns"] or None, "agent_duration_ms": cost["duration_ms"] or None}
-    (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=1))
 
-    if ok:
-        pipeline.record_seen(run_dir, written)
-        if written:
-            pipeline.record_open(run_dir)
+    if ok and args.since:
+        print("--since run: nothing was recorded as checked.")
+    elif ok:
+        pipeline.record(run_dir, written, ctx)
         state.record_success(date.fromisoformat(meta["today"]), [i.item_id for i in wl.items], meta["sources_ok"])
         if not all(meta["sources_ok"].values()):
-            print("Some sources failed: their recalls will be downloaded and checked again next run.")
+            print("Some recalls couldn't be downloaded: they will be downloaded and checked again next run.")
 
-    message, urgent = render.headline(run_dir)
+    message, urgent = render.headline(run_dir, ctx)
     print(f"{message}\nReport: {out}")
     if not args.no_open:
         notify.notify(message, out, urgent)
@@ -193,32 +187,29 @@ def _finish(args, run_dir, meta: dict, wl, cost: dict, ok: bool, written: bool =
     return 0 if ok and written else 1
 
 
-# WHAT: argparse entry point (`recallwatch` script): run (default), add, list, receipts, promote, open,
-#       dismiss, clean.
+# WHAT: argparse entry point (`recallwatch` script): run (default), add, list, promote, dismiss.
 # WHY:  The watchlist and receipt commands are plain code with no agents, so managing your items
-#       never uses Claude. The run flags are also accepted without the "run" subcommand. Only `run` takes
-#       the run lock, since it's the only command that writes seen/state/open_matches mid-flight.
+#       never uses Claude. The run flags are also accepted without the "run" subcommand. Only `run` and
+#       `dismiss` take the run lock, since they are the ones that write state.json. Review O6: `open` (the
+#       report's "Still open" section), `receipts` (part of `list`) and `clean` (now automatic) were removed.
 # WHO CALLS: the `recallwatch` console script (pyproject.toml) and `python -m recallwatch.main`.
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="recallwatch", description=__doc__)
     sub = parser.add_subparsers(dest="cmd")
     p_run = sub.add_parser("run", help="check for recalls (default)")
     for p in (parser, p_run):
-        p.add_argument("--since", help="start date YYYY-MM-DD (default: last run − 7 days, or 90 days)")
+        p.add_argument("--since", type=date.fromisoformat,
+                       help="debug: start date YYYY-MM-DD (default: 90 days); records nothing as checked")
         p.add_argument("--dry-run", action="store_true", help="download and build the recall list only; no agents")
         p.add_argument("--no-open", action="store_true", help="don't send a notification")
         p.add_argument("--no-receipts", action="store_true", help="ignore the receipts folder this run")
     sub.add_parser("add", help="add an item to config/watchlist.yaml")
-    sub.add_parser("list", help="show the watchlist")
-    sub.add_parser("receipts", help="show items found in receipts and how long they're checked")
+    sub.add_parser("list", help="show the watchlist and the items found in receipts")
     p_promote = sub.add_parser("promote", help="copy a receipt item into watchlist.yaml (checked forever)")
     p_promote.add_argument("item_id")
-    sub.add_parser("open", help="show matches reported earlier that haven't been dismissed")
     p_dismiss = sub.add_parser("dismiss", help="stop showing a reported match under 'Still open'")
     p_dismiss.add_argument("recall_id")
     p_dismiss.add_argument("item_id", nargs="?", help="only for this item (default: every item matched to the recall)")
-    p_clean = sub.add_parser("clean", help="delete run folders and cached recall pages older than N days")
-    p_clean.add_argument("--days", type=int, default=180, help="keep the last N days (default 180)")
     args = parser.parse_args(argv)
 
     if args.cmd == "add":
@@ -230,29 +221,13 @@ def main(argv: list[str] | None = None) -> int:
         print("\nFrom receipts, by purchase date:")
         print(receipts.show())
         return 0
-    if args.cmd == "receipts":
-        print(receipts.show())
-        return 0
     if args.cmd == "promote":
         print(receipts.promote(args.item_id))
         return 0
-    if args.cmd == "open":
-        rows = sorted(state.load_open().values(), key=lambda o: o["first_reported"])
-        for o in rows:
-            print(f"{o['first_reported']}  [{o['severity']}] {o['headline']}\n    {o['item_label']} · {o['url']}\n"
-                  f"    recallwatch dismiss {o['recall_id']} {o['item_id']}")
-        print(f"{len(rows)} open match(es)")
-        return 0
-    if args.cmd == "clean":
-        runs, pages = pipeline.clean(args.days)   # also runs automatically after each run
-        print(f"Deleted {runs} run folder(s) and {pages} cached recall page(s) older than {args.days} days.")
-        return 0
-    # REVIEW(L3): runs outside RunLock; a dismiss during a run is overwritten by record_open.
     if args.cmd == "dismiss":
         n = state.dismiss(args.recall_id, args.item_id)
-        print(f"Dismissed {n} open match(es)." if n else "No open match for that recall (see `recallwatch open`).")
+        print(f"Dismissed {n} open match(es)." if n else "No open match for that recall (see the latest report).")
         return 0 if n else 1
-    # Only a check run takes the lock: it is the one that writes seen/state/open_matches.
     with state.RunLock():
         return cmd_run(args)
 

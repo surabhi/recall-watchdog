@@ -45,7 +45,8 @@ def compact_recall(r: Recall) -> dict:
         d["category"] = r.category
     if r.brands:
         d["brands"] = r.brands
-    products = [p.model_dump(exclude_defaults=True) for p in r.products][:MAX_PRODUCTS]
+    # Transport Canada pages give the same make/model/years as both products and vehicle rows; send them once.
+    products = [] if r.vehicles else [p.model_dump(exclude_defaults=True) for p in r.products][:MAX_PRODUCTS]
     if products:
         d["products"] = products
         if len(r.products) > MAX_PRODUCTS:
@@ -55,7 +56,7 @@ def compact_recall(r: Recall) -> dict:
         for v in r.vehicles:
             years.setdefault(f"{v.make} {v.model}", set()).update([v.year] if v.year else [])
         d["vehicles"] = {k: sorted(y) for k, y in list(years.items())[:MAX_VEHICLE_MODELS]}
-    if not products and r.affected_text:
+    if not products and not r.vehicles and r.affected_text:
         d["affected_text"] = r.affected_text[:AFFECTED_EXCERPT]
     if r.provinces:
         d["provinces"] = r.provinces
@@ -91,6 +92,14 @@ def build_catalog(recalls: list[Recall], new_ids: set[str] | None = None) -> str
             d["new"] = True
         lines.append(json.dumps(d, ensure_ascii=False))
     return "\n".join(lines)
+
+
+# WHAT: The recall ids in a catalog text, in order.
+# WHY:  The catalog is the record of which recalls the matcher was given; deriving the ids from it means no
+#       separate id file can disagree with it (review O3).
+# WHO CALLS: stages.Run (which recalls a match may name) and pipeline.record (which recalls were checked).
+def ids(catalog_text: str) -> list[str]:
+    return [json.loads(line)["recall_id"] for line in catalog_text.splitlines() if line.strip()]
 
 
 # WHAT: The matcher's user message: household facts (province, kids under 3), the items as JSON Lines (split

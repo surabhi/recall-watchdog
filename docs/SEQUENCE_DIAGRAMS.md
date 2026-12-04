@@ -1,5 +1,7 @@
 # Recall Watchdog: sequence diagrams and flows
 
+> **Out of date in places (2026-12-03).** The adversarial-review changes (`docs/ADVERSARIAL_REVIEW.md`, "Status") changed some of what's described here: vehicles now come from the recalls-rappels index and pages (no Transport Canada CSVs); there is one state file, `data/state.json` (no `seen.json` / `open_matches.json`); matches are one list `matches.json` with ids `m1…` (no `pairs.json`, no `food-1` ids); the window is always 90 days (no 7-day overlap); and `recallwatch open`, `receipts` and `clean` were removed. Where this document and the code disagree, the code and README are right.
+
 How a `recallwatch` run moves between code, headless Claude Code (`claude -p`), the agents, the local MCP server and the files on disk. Every diagram follows the code in `src/recallwatch/` as of 2026-12-03. The function names in the diagrams are the real ones, so you can jump straight to them.
 
 The diagrams are [Mermaid](https://mermaid.js.org/). They render on GitHub and in VS Code's built-in Markdown preview (VS Code 1.121 or later). For a shorter tour of the five most common flows, see [USE_CASES.md](USE_CASES.md).

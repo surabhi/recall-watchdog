@@ -23,22 +23,29 @@ INFANT_WORDS = re.compile(
 # WHY:  Gives booster seats the same urgent vehicle floor as car seats. Transport Canada files these under
 #       categories such as "Child Car Seat", "Booster Seat" and "Booster Seat - Child Car Seat".
 CHILD_SEAT = re.compile(r"\b(car seats?|booster seats?|booster cushions?|child restraints?)\b", re.I)
-# WHAT: Consumer-product hazards that warrant "urgent" (death, choking, fire, electrocution, lead,
-#       magnet/battery ingestion...).
-# WHY:  Consumer recalls have no official class, so the hazard text sets the floor.
-# REVIEW(M3): measured 42/54 (78%) consumer recalls get "urgent", mostly from bare "fire" and Health
-#       Canada's stock "serious injury or death". Agents can't lower a floor, so urgent loses meaning.
+# WHAT: Consumer-product hazards that warrant "urgent" (choking, strangulation, suffocation, entrapment,
+#       lead, magnet/button-battery swallowing), and those that warrant "high" (fire, burns, electric shock,
+#       cuts). Anything else is "medium".
+# WHY:  Consumer recalls have no official class, so the hazard text sets the floor. Review O10/M3: bare
+#       "fire" and Health Canada's stock "serious injury or death" made 78% of consumer recalls urgent, and
+#       the old default was "high", so every consumer recall was at least high: the floor carried no
+#       information and the risk-analyst could never rate one lower. Only the notice's own title, category,
+#       issue and instructions are searched (not the whole page, whose boilerplate repeats these words).
 URGENT_HAZARDS = re.compile(
-    r"\b(death|deaths|fatal|choking|choke|strangulation|strangle|suffocation|suffocate|"
-    r"entrapment|asphyxiation|fire hazard|fire|burn hazard|burns|electrocution|electric shock|"
-    r"excessive lead|lead content|ingestion of (?:magnets|button batter(?:y|ies)))\b",
+    r"\b(choking|choke|strangulation|strangle|suffocation|suffocate|entrapment|asphyxiation|"
+    r"excessive lead|lead content|(?:ingestion|swallowing) of (?:magnets|button batter(?:y|ies)))\b",
+    re.I,
+)
+HIGH_HAZARDS = re.compile(
+    r"\b(fire hazard|fire|burn hazard|burns?|electrocution|electric shock|shock hazard|lacerations?)\b",
     re.I,
 )
 # WHAT: Vehicle notices telling owners not to drive or to park outside.
 # WHY:  These are the "stop now" vehicle recalls, so they're urgent.
 DO_NOT_DRIVE = re.compile(r"(do not drive|don't drive|park (?:the vehicle |it )?outside|park outdoors|"
                           r"should not (?:be )?driv|stop driving)", re.I)
-# WHAT: Safety-critical vehicle systems (air bags, brakes, steering, fuel, ...).
+# WHAT: Safety-critical vehicle systems (air bags, brakes, steering, fuel, ...), searched in the notice's
+#       category and issue text.
 # WHY:  Recalls of these systems get the "high" floor.
 HIGH_VEHICLE_SYSTEMS = re.compile(r"(air ?bag|brake|steering|fuel|fire|seat belt|axle|suspension|"
                                   r"wheel|tire|power train|engine stall|loss of (?:motive )?power)", re.I)
@@ -49,21 +56,21 @@ HIGH_VEHICLE_SYSTEMS = re.compile(r"(air ?bag|brake|steering|fuel|fire|seat belt
 #       infant words / hazard words; otherwise medium.
 # WHY:  A code floor, based on what the agency itself said, keeps a model from understating a serious
 #       recall. Agents may only raise it (checked in stages._save_risk). Order matters: an official class
-#       beats keyword guesses, and vehicles are checked first because their CSV rows have no class.
+#       beats keyword guesses, and vehicles are checked first because Transport Canada notices have no class.
 #       The reason string is shown to the risk-analyst and in the report, so a floor is explainable.
 # WHO CALLS: apply (below); nothing else calls it directly.
 def floor(recall: Recall) -> tuple[Severity, str]:
     cls = (recall.official_class or "").strip()
-    # Text searched for hazard / do-not-drive words. REVIEW(M3): raw_text includes page boilerplate.
-    text = " ".join([recall.title, recall.category, recall.issue, recall.what_to_do, recall.raw_text[:3000]])
+    text = " ".join([recall.title, recall.category, recall.issue, recall.what_to_do])
 
     if recall.group == "vehicles":
         if CHILD_SEAT.search(recall.category + " " + recall.title):
             return "urgent", "Child car seat or booster seat recall"
         if DO_NOT_DRIVE.search(text):
             return "urgent", "Notice says not to drive the vehicle or to park it outside"
-        if HIGH_VEHICLE_SYSTEMS.search(recall.system + " " + recall.issue):
-            return "high", f"Safety-critical system: {recall.system or 'see notice'}"
+        m = HIGH_VEHICLE_SYSTEMS.search(recall.category + " " + recall.issue)
+        if m:
+            return "high", f"Safety-critical system: {m.group(0)}"
         return "medium", "Vehicle recall with a scheduled remedy"
 
     if cls in ("Class 1", "Type I"):
@@ -76,10 +83,11 @@ def floor(recall: Recall) -> tuple[Severity, str]:
     if recall.group == "consumer":
         if INFANT_WORDS.search(recall.title + " " + recall.category + " " + recall.affected_text):
             return "urgent", "Infant or child product"
-        m = URGENT_HAZARDS.search(text)
-        if m:
+        if m := URGENT_HAZARDS.search(text):
             return "urgent", f"Hazard: {m.group(0)}"
-        return "high", "Consumer product safety recall"
+        if m := HIGH_HAZARDS.search(text):
+            return "high", f"Hazard: {m.group(0)}"
+        return "medium", "Consumer product recall without a listed serious hazard"
 
     return "medium", "No official classification given"
 

@@ -1,12 +1,12 @@
 """Shared fixtures. Every test gets its own temp folder for state, so no test can read or change the
-user's real data/ (seen.json, state.json, open matches, receipt items)."""
+user's real data/ (state.json, the run lock, receipt items)."""
 
 import json
 from pathlib import Path
 
 import pytest
 
-from recallwatch import receipts, severity, state
+from recallwatch import catalog, receipts, severity, state
 from recallwatch.schemas import Household, Item, Recall, Watchlist
 from recallwatch.sources import hc
 
@@ -17,13 +17,14 @@ DRUG_QUOTE = "JAMP Senna"                          # from the recall's title
 
 # WHAT: Point every state/receipt file at a per-test temp folder.
 # WHY:  Tests must never read or change the user's real history.
-# REVIEW(M5): config.CACHE_DIR, RUNS_DIR, OUTPUT_DIR and state.LOCK are NOT isolated, and the network
-#       isn't blocked: test_sources' prepare test calls the real hc.fetch_index (real cache / 16 MB download).
+# REVIEW(M5): config.CACHE_DIR, RUNS_DIR and OUTPUT_DIR are NOT isolated here (tests that write them patch
+#       them), and the network isn't blocked.
 @pytest.fixture(autouse=True)
 def isolated_state(tmp_path, monkeypatch):
     data = tmp_path / "data"
     data.mkdir()
-    for name, path in (("STATE", "state.json"), ("SEEN", "seen.json"), ("OPEN", "open_matches.json")):
+    for name, path in (("STATE", "state.json"), ("OLD_SEEN", "seen.json"), ("OLD_OPEN", "open_matches.json"),
+                       ("LOCK", "run.lock")):
         monkeypatch.setattr(state, name, data / path)
     monkeypatch.setattr(receipts, "INDEX", data / "receipts_index.json")
     monkeypatch.setattr(receipts, "ITEMS", data / "receipt_items.json")
@@ -32,7 +33,7 @@ def isolated_state(tmp_path, monkeypatch):
 
 
 def write_prepared_run(path: Path) -> Watchlist:
-    """Write a run folder as pipeline.prepare leaves it: 3 recalls in the catalog, no pairs yet.
+    """Write a run folder as pipeline.prepare leaves it: 3 recalls in the catalog, no matches yet.
     Returns the watchlist (province BC, so the ON/QC food recall is 'outside your province')."""
     path.mkdir(parents=True, exist_ok=True)
     food = severity.apply(hc.parse_detail((FX / "hc_food_83033.html").read_text(encoding="utf-8"), {
@@ -56,21 +57,19 @@ def write_prepared_run(path: Path) -> Watchlist:
                    watch_categories=["infant products"])
     recalls = [food, drug, crib]
     (path / "recalls.json").write_text(json.dumps([r.model_dump() for r in recalls]))
-    (path / "catalog_ids.json").write_text(json.dumps([r.recall_id for r in recalls]))
-    (path / "pairs.json").write_text(json.dumps({g: [] for g in ("consumer", "food", "health", "vehicles")}))
-    (path / "worth_candidates.json").write_text("[]")   # filled by finish_matching from the matcher's tags
+    (path / "catalog.jsonl").write_text(catalog.build_catalog(recalls))
     (path / "watchlist.json").write_text(wl.model_dump_json())
     (path / "meta.json").write_text(json.dumps({
         "today": "2026-12-03", "since": "2026-09-04", "is_example": True,
-        "sources_ok": {"Health Canada / CFIA": True, "Transport Canada": False},
-        "recall_count": 3, "items_checked": 3, "recalls_to_match": 3, "already_checked_recalls_skipped": 0,
-        "catalog_chars": 1500,
-        "pairs_by_group": {}, "matches_found": 0, "already_checked_pairs_skipped": 0,
+        "sources_ok": {state.SOURCE: False},
+        "recall_count": 3, "items_checked": 3, "recalls_to_match": 3, "new_recalls": 3,
+        "already_checked_recalls_skipped": 0, "catalog_chars": 1500, "new_items": [],
+        "matches": 0, "matches_found": 0, "already_checked_pairs_skipped": 0,
         "worth_candidates": 0, "details_unavailable": 0}))
     return wl
 
 
-# WHAT: A fresh prepared run folder (3 recalls, 3 items, no pairs yet).
+# WHAT: A fresh prepared run folder (3 recalls, 3 items, no matches yet).
 # WHY:  The starting point for stage-validation and rendering tests.
 @pytest.fixture
 def run_dir(tmp_path):

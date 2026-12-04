@@ -37,8 +37,8 @@ def outside_province(r: Recall, province_code: str) -> bool:
 #       it's not their exact product. The LLM decides the category; severity and "already shown" are code
 #       facts, so a tag can't promote a minor recall. The cap of 30 keeps the risk-analyst's input small.
 #       `shown` maps recall id -> last_updated when last shown, so an updated recall can appear again.
-# WHO CALLS: pipeline.finish_matching, after the matcher's save, with seen.json's "worth" map; the result
-#       is written to worth_candidates.json and read back by stages.get_matches.
+# WHO CALLS: pipeline.finish_matching, after the matcher's save, with the state's worth_shown map; the
+#       result goes into matches.json (worth_candidates) and is read back by stages.get_matches.
 def worth_knowing_candidates(recalls: dict[str, Recall], tagged_ids: list[str], paired: set[str],
                              shown: dict[str, str | None]) -> list[Recall]:
     out = []

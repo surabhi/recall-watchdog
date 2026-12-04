@@ -1,7 +1,8 @@
 from datetime import date
 from pathlib import Path
 
-from recallwatch.sources import hc, tc
+from recallwatch import severity
+from recallwatch.sources import hc
 
 FX = Path(__file__).parent / "fixtures"
 
@@ -54,62 +55,32 @@ def test_car_seat_page_becomes_vehicle_rows():
     assert any("888-427-4829" in p for p in r.phones)
 
 
-def test_index_window_skips_old_and_tc_vehicles():
-    idx = [entry("1", "CFIA"), entry("2", "TC", cat="SUV"), entry("3", "TC", cat="Child Car Seat"),
-           {**entry("4", "CFIA"), "Last updated": "2020-01-01"}]
+def test_index_window_keeps_every_agency_including_transport_canada_vehicles():
+    # Review O11: vehicles come from the index too (no Transport Canada CSV).
+    idx = [entry("1", "CFIA"), entry("2", "TC", cat="SUV"), entry("3", "TC", cat="Booster Seat - Child Car Seat"),
+           {**entry("4", "CFIA"), "Last updated": "2020-01-01"}, {**entry("5", "TC"), "Last updated": ""}]
     got = [e["NID"] for e in hc.select_window(idx, date(2026, 11, 1))]
-    assert got == ["1", "3"]
+    assert got == ["1", "2", "3"]
 
 
-def test_index_window_keeps_booster_seats_and_combined_seat_tire_categories():
-    # Booster seats aren't in the Transport Canada CSVs; the index is their only source (review H1).
-    cats = ["Booster Seat", "Booster Seat - Child Car Seat", "Child Car Seat", "Tire", "Car - Tire",
-            "Chassis Cab - Light Truck & Van - Tire", "SUV", "Car - SUV", "Motorhome - RV Trailer", "Bus"]
-    idx = [entry(str(n), "TC", cat=c) for n, c in enumerate(cats)]
-    got = {e["Category"] for e in hc.select_window(idx, date(2026, 11, 1))}
-    assert got == set(cats[:6])
+def test_vehicle_page_becomes_make_model_year_rows():
+    # Real page (2026-12-03). The same 23 rows came from the Transport Canada CSV.
+    r = severity.apply(hc.parse_detail(page("hc_vehicle_83027.html"), entry(
+        "83027", "TC", cat="SUV - Light Truck & Van - Car", title="Transport Canada Recall - 2026556 - TOYOTA")))
+    assert r.group == "vehicles" and r.publisher == "TC" and len(r.vehicles) == 23
+    assert any(v.make == "TOYOTA" and v.model == "COROLLA" and v.year == 2003 for v in r.vehicles)
+    assert "airbag" in r.issue and r.severity_floor == "high"
+
+
+def test_pipe_list_keeps_a_model_name_with_a_comma():
+    # Review L16: split only where the next "YEAR |" starts.
+    prods = hc._parse_pipe_list("2020 | BRITAX | B-SAFE 35, ELITE, 2021.0 | BRITAX | B-SAFE 35, ELITE, 2021 | GRACO | 4EVER")
+    assert [(p.name, p.codes) for p in prods] == [("B-SAFE 35, ELITE", ["2020", "2021"]), ("4EVER", ["2021"])]
 
 
 def test_index_only_fallback_keeps_recall():
     r = hc.from_index_only(entry("9", "CFIA", cls="Class 1", title="X brand cheese recalled"))
     assert r.details_available is False and r.official_class == "Class 1"
-
-
-def test_tc_csv_groups_rows_into_recalls():
-    rows = tc.rows_from_csv_text((FX / "tc_sample.csv").read_text(encoding="utf-8"), date(2000, 1, 1))
-    recalls = tc.to_recalls(rows)
-    assert len(recalls) == 2
-    r = recalls[0]
-    assert r.group == "vehicles" and r.recall_id.startswith("TC-")
-    assert r.vehicles and all(v.make for v in r.vehicles)
-    assert "Issue" in r.issue
-
-
-# ---------- Transport Canada full-file cache (once per month) ----------
-
-def _tc_transport(calls):
-    import httpx
-    csv_text = (FX / "tc_sample.csv").read_text(encoding="utf-8")
-
-    def handler(request):
-        calls.append(str(request.url))
-        return httpx.Response(200, text=csv_text)
-    return httpx.MockTransport(handler)
-
-
-def test_full_tc_file_is_downloaded_once_per_month(tmp_path, monkeypatch):
-    import httpx
-    from recallwatch import config
-    monkeypatch.setattr(config, "CACHE_DIR", tmp_path)
-    (tmp_path / "tc_full_since_2026-09-04.json").write_text("[]")          # old-style cache file
-    calls: list[str] = []
-    with httpx.Client(transport=_tc_transport(calls)) as client:
-        a = tc.fetch_rows(client, date(2026, 9, 4), date(2026, 12, 3), log=lambda *_: None)
-        b = tc.fetch_rows(client, date(2026, 9, 10), date(2026, 12, 10), log=lambda *_: None)   # new item, another day
-    full = [c for c in calls if c.endswith("vrdb_full_monthly.csv")]
-    assert len(full) == 1                                                   # second window served from cache
-    assert [p.name for p in tmp_path.glob("tc_full_*.json")] == ["tc_full_2026-12.json"]   # old file removed
-    assert a and b
 
 
 # ---------- many unreadable detail pages = failed source; summary-only recalls re-checked ----------
@@ -123,19 +94,18 @@ def test_many_unreadable_pages_mark_the_source_failed(tmp_path, monkeypatch):
                        last_updated="2026-12-01", details_available=n >= 6) for n in range(10)]
     monkeypatch.setattr(hc, "fetch_index", lambda client: [])           # no network, no real cache (M5)
     monkeypatch.setattr(hc, "load_recalls", fake_hc)
-    monkeypatch.setattr(tc, "load_recalls", lambda client, since, today, log, urls: [])
     meta = pipeline.prepare(tmp_path, Watchlist(), date(2026, 11, 1), date(2026, 12, 3), True, log=lambda *_: None)
-    assert meta["sources_ok"]["Health Canada / CFIA"] is False and meta["details_unavailable"] == 6
+    assert meta["sources_ok"][state.SOURCE] is False and meta["details_unavailable"] == 6
 
     def few_failures(client, since, log, index=None):
         return [r.model_copy(update={"details_available": r.recall_id != "HC-0"}) for r in fake_hc(client, since, log)]
     monkeypatch.setattr(hc, "load_recalls", few_failures)
     meta = pipeline.prepare(tmp_path, Watchlist(), date(2026, 11, 1), date(2026, 12, 3), True, log=lambda *_: None)
-    assert meta["sources_ok"]["Health Canada / CFIA"] is True
-    pipeline.record_seen(tmp_path)
-    seen = state.load_seen()
-    assert "HC-0" not in seen["recalls"] and "HC-1" in seen["recalls"]   # summary-only recall will be matched again
-    assert seen["summary_tries"] == {"HC-0": 1}
+    assert meta["sources_ok"][state.SOURCE] is True
+    pipeline.record(tmp_path, True, {"entries": []})
+    st = state.load()
+    assert "HC-0" not in st["checked"] and "HC-1" in st["checked"]   # summary-only recall will be matched again
+    assert st["summary_tries"] == {"HC-0": 1}
 
     # Review I3: the run folder keeps only the recalls this run can use (here: the one not yet checked).
     meta = pipeline.prepare(tmp_path, Watchlist(), date(2026, 11, 1), date(2026, 12, 3), True, log=lambda *_: None)

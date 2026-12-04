@@ -14,8 +14,8 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from . import config, facts
-from .schemas import (SEV_RANK, AgentMatchesStage, Item, Pair, Recall, ReportStage,
+from . import catalog, config, facts
+from .schemas import (SEV_RANK, AgentMatchesStage, Item, Match, Recall, ReportStage,
                       RiskStage, Watchlist, normalize_category)
 
 
@@ -29,29 +29,27 @@ def _norm_ws(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip().lower()
 
 
-# WHAT: In-memory view of one run folder: recalls, the ids in this run's matching catalog, matched
-#       pairs (empty until pipeline.finish_matching runs), watchlist items, worth-knowing ids, and the
-#       stage files the agents have saved.
+# WHAT: In-memory view of one run folder: recalls, the ids in this run's matching catalog, the matches
+#       (empty until pipeline.finish_matching writes matches.json), watchlist items, worth-knowing candidate
+#       ids, and the stage files the agents have saved.
 # WHY:  Every MCP tool works from the same frozen run snapshot written by pipeline.prepare. Recalls and
 #       the watchlist are re-validated through Pydantic on load, so a hand-edited run folder fails early.
 # WHO CALLS: mcp_server._run (cached per server process) and main.cmd_run (for validate_stage checks).
 class Run:
-    # WHAT: Load and validate every run-folder file once (catalog_ids.json is optional for older runs).
-    # WHY:  Tools then answer from memory; see mcp_server._cache for why reloading per call was too slow.
+    # WHAT: Load and validate every run-folder file once (matches.json and catalog.jsonl may not exist yet).
+    # WHY:  Tools then answer from memory; see mcp_server._run for why reloading per call was too slow.
     # WHO CALLS: Run(...) in mcp_server._run and main.cmd_run.
     def __init__(self, run_dir: Path):
         self.dir = Path(run_dir)
         self.recalls = {r["recall_id"]: Recall.model_validate(r)
                         for r in json.loads((self.dir / "recalls.json").read_text())}
-        self.pairs: dict[str, Pair] = {}
-        for group, plist in json.loads((self.dir / "pairs.json").read_text()).items():
-            for p in plist:
-                self.pairs[p["pair_id"]] = Pair.model_validate(p)
+        done = self.load("matches") or {"matches": [], "worth_candidates": []}
+        self.matches: dict[str, Match] = {m["id"]: Match.model_validate(m) for m in done["matches"]}
+        self.worth_ids: list[str] = done["worth_candidates"]
         self.watchlist = Watchlist.model_validate_json((self.dir / "watchlist.json").read_text())
         self.items = {i.item_id: i for i in self.watchlist.items}
-        self.worth_ids: list[str] = json.loads((self.dir / "worth_candidates.json").read_text())
-        cat = self.dir / "catalog_ids.json"
-        self.catalog_ids: set[str] = set(json.loads(cat.read_text())) if cat.exists() else set()
+        cat = self.dir / "catalog.jsonl"
+        self.catalog_ids: set[str] = set(catalog.ids(cat.read_text())) if cat.exists() else set()
 
     # ---------- files ----------
     # WHAT: Path of runs/<run>/<stage>.json.
@@ -62,7 +60,7 @@ class Run:
 
     # WHAT: A stage file as a dict, or None if it hasn't been saved (a failed save never writes it).
     # WHY:  Stage files are always read fresh (never cached), so a re-save mid-run is seen immediately.
-    # WHO CALLS: get_matches, get_risk, watched_tags, _all_verdicts, _save_report, validate_stage.
+    # WHO CALLS: __init__ (matches.json), get_risk, watched_tags, _save_report, validate_stage.
     def load(self, stage: str) -> dict | None:
         p = self.path(stage)
         return json.loads(p.read_text()) if p.exists() else None
@@ -102,7 +100,7 @@ class Run:
         return view
 
     # WHAT: The item fields an agent sees (non-default fields plus a label).
-    # WHY:  Agents only see items that were paired with a recall, never the whole watchlist file. The label
+    # WHY:  Agents only see items that were matched with a recall, never the whole watchlist file. The label
     #       gives them one human-readable name to use in the report.
     # WHO CALLS: get_matches, get_risk.
     def item_view(self, item: Item) -> dict:
@@ -165,12 +163,11 @@ def recall_details(run: Run, recall_ids: list[str]) -> dict:
 # WHO CALLS: mcp_server.get_matches (the risk-analyst's tool).
 def get_matches(run: Run) -> dict:
     matches = []
-    for v in (run.load("matches") or {}).get("verdicts", []):
-        p = run.pairs[v["pair_id"]]
-        r = run.recalls[p.recall_id]
+    for m in run.matches.values():
+        r = run.recalls[m.recall_id]
         matches.append({
-            "pair_id": p.pair_id, "verdict": v["verdict"], "updated_since_last_report": p.updated,
-            "reason": v["reason"], "your_item": run.item_view(run.items[p.item_id]),
+            "match_id": m.id, "verdict": m.verdict, "updated_since_last_report": m.updated,
+            "reason": m.reason, "your_item": run.item_view(run.items[m.item_id]),
             "recall_id": r.recall_id, "recall_title": r.title, "category": r.category,
             "official_class": r.official_class, "issue": r.issue[:600],
             "severity_floor": r.severity_floor, "floor_reason": r.floor_reason,
@@ -198,17 +195,16 @@ def get_risk(run: Run) -> dict:
     risk = run.load("risk")
     if not risk:
         return {"error": "risk stage not saved yet"}
-    verdicts = _all_verdicts(run)
     entries = []
     for e in risk["entries"]:
-        pairs = [run.pairs[pid] for pid in e["pair_ids"]]
-        item = run.items[pairs[0].item_id]
-        recalls = [run.recalls[p.recall_id] for p in pairs]
+        ms = [run.matches[mid] for mid in e["match_ids"]]
+        item = run.items[ms[0].item_id]
+        recalls = [run.recalls[m.recall_id] for m in ms]
         entries.append({
             "entry_id": e["entry_id"], "severity": e["severity"], "severity_reason": e["severity_reason"],
             "your_item": run.item_view(item),
-            "verdicts": [{k: verdicts[p.pair_id][k] for k in ("verdict", "evidence_quote", "reason")}
-                         | {"sold_outside_your_province": p.outside_province} for p in pairs],
+            "verdicts": [{"verdict": m.verdict, "evidence_quote": m.evidence_quote, "reason": m.reason,
+                          "sold_outside_your_province": m.outside_province} for m in ms],
             "recalls": [run.recall_view(r, item, detail=True) for r in recalls],
             "medicine_rule_applies": facts.is_medicine(recalls, item),
         })
@@ -223,13 +219,6 @@ def get_risk(run: Run) -> dict:
 # WHO CALLS: get_matches.
 def watched_tags(run: Run) -> dict[str, dict]:
     return {w["recall_id"]: w for w in (run.load("matches_agent") or {}).get("worth_knowing", [])}
-
-
-# WHAT: pair_id -> verdict, from matches.json (written by pipeline.finish_matching).
-# WHY:  The set of current matches is what the risk stage must cover exactly, and what get_risk shows.
-# WHO CALLS: get_risk, _save_risk, validate_stage.
-def _all_verdicts(run: Run) -> dict[str, dict]:
-    return {v["pair_id"]: v for v in (run.load("matches") or {}).get("verdicts", [])}
 
 
 # ---------------- saves (validated) ----------------
@@ -255,7 +244,7 @@ def save_stage(run: Run, stage: str, data: dict) -> dict:
 #       recall_id is in this run's catalog, no (item, recall) pair is listed twice (or both matched and ruled
 #       out), every evidence quote appears word for word in that recall, and every watched-category tag
 #       names one of the household's watch_categories. Saved as matches_agent.json; pipeline.finish_matching
-#       turns it into pairs after the call.
+#       turns it into numbered matches after the call.
 # WHY:  Matching is done entirely by the model, so code checks that every match points at real data and
 #       is grounded in the recall's own words (no invented evidence). Errors go back to the agent to fix.
 #       All errors are collected in one pass (not first-error-only), so one retry can fix them all.
@@ -319,22 +308,21 @@ def _save_matches(run: Run, data: dict) -> dict:
 # WHO CALLS: save_stage, for stage "risk".
 def _save_risk(run: Run, data: dict) -> dict:
     stage = RiskStage.model_validate(data)
-    verdicts = _all_verdicts(run)
-    required = set(verdicts)
+    required = set(run.matches)
     errors = []
     covered: list[str] = []
     ids = [e.entry_id for e in stage.entries]
     if len(ids) != len(set(ids)):
         errors.append("entry_id values must be unique")
     for e in stage.entries:
-        for pid in e.pair_ids:
-            if pid not in required:
-                errors.append(f"{e.entry_id}: {pid} is not a match")
-        covered += e.pair_ids
-        valid = [pid for pid in e.pair_ids if pid in run.pairs]
-        if len({run.pairs[pid].item_id for pid in valid}) > 1:
+        for mid in e.match_ids:
+            if mid not in required:
+                errors.append(f"{e.entry_id}: {mid} is not a match")
+        covered += e.match_ids
+        valid = [run.matches[mid] for mid in e.match_ids if mid in run.matches]
+        if len({m.item_id for m in valid}) > 1:
             errors.append(f"{e.entry_id}: an entry must be about one of your items")
-        floors = [run.recalls[run.pairs[pid].recall_id].severity_floor for pid in valid]
+        floors = [run.recalls[m.recall_id].severity_floor for m in valid]
         top = max(floors, key=SEV_RANK.get, default="info")
         if SEV_RANK[e.severity] < SEV_RANK[top]:
             errors.append(f"{e.entry_id}: severity '{e.severity}' is below the code floor '{top}'")
@@ -385,9 +373,9 @@ def _save_report(run: Run, data: dict) -> dict:
     for e in stage.entries:
         if e.entry_id not in risk_entries:
             continue
-        pairs = [run.pairs[pid] for pid in risk_entries[e.entry_id]["pair_ids"]]
-        item = run.items[pairs[0].item_id]
-        recalls = [run.recalls[p.recall_id] for p in pairs]
+        ms = [run.matches[mid] for mid in risk_entries[e.entry_id]["match_ids"]]
+        item = run.items[ms[0].item_id]
+        recalls = [run.recalls[m.recall_id] for m in ms]
         errors += [f"{e.entry_id}: {msg}" for msg in facts.check(_entry_text(e), recalls, item)]
         if facts.is_medicine(recalls, item):
             if e.what_to_do_now[0].strip() != config.MEDICINE_STEP:
@@ -429,8 +417,8 @@ def validate_stage(run: Run, stage: str) -> dict:
         return {"ok": False, "errors": [f"{stage} has not been saved (or failed validation)"]}
     errors = []
     if stage == "risk":
-        in_risk = {pid for e in data["entries"] for pid in e["pair_ids"]}
-        if in_risk != set(_all_verdicts(run)):
+        in_risk = {mid for e in data["entries"] for mid in e["match_ids"]}
+        if in_risk != set(run.matches):
             errors.append("risk doesn't cover exactly the current matches; save the risk stage again")
     if stage == "report":
         risk = run.load("risk") or {"entries": [], "worth_knowing": []}

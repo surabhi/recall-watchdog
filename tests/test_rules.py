@@ -39,13 +39,18 @@ def test_floors():
     assert severity.floor(Recall(group="health", official_class="Type II", **base))[0] == "high"
     assert severity.floor(Recall(group="health", official_class="Type III", **base))[0] == "medium"
     assert severity.floor(Recall(group="consumer", **{**base, "title": "Baby crib recalled"}))[0] == "urgent"
-    assert severity.floor(Recall(group="consumer", **{**base, "title": "Lamp recalled due to fire hazard"}))[0] == "urgent"
-    assert severity.floor(Recall(group="consumer", **{**base, "title": "Mug recalled; handle may lead to cuts"}))[0] == "high"
+    assert severity.floor(Recall(group="consumer", **{**base, "title": "Toy recalled due to choking hazard"}))[0] == "urgent"
+    # Review O10: fire is high (not urgent); no listed hazard is medium (not high); boilerplate doesn't count.
+    assert severity.floor(Recall(group="consumer", **{**base, "title": "Lamp recalled due to fire hazard"}))[0] == "high"
+    assert severity.floor(Recall(group="consumer", **{**base, "title": "Mug recalled; handle may lead to cuts"}))[0] == "medium"
+    assert severity.floor(Recall(group="consumer", **{**base, "title": "Mug recalled",
+                                                      "raw_text": "risk of serious injury or death, fire"}))[0] == "medium"
     v = dict(base, publisher="TC")
     assert severity.floor(Recall(group="vehicles", category="Child Car Seat", **v))[0] == "urgent"
-    assert severity.floor(Recall(group="vehicles", system="Brakes", **v))[0] == "high"
+    assert severity.floor(Recall(group="vehicles", issue="The brakes may fail.", **v))[0] == "high"
     assert severity.floor(Recall(group="vehicles", issue="Owners should park outside until repaired", **v))[0] == "urgent"
-    assert severity.floor(Recall(group="vehicles", system="Labels", **v))[0] == "medium"
+    assert severity.floor(Recall(group="vehicles", issue="A label has the wrong tire pressure value.", **v))[0] == "high"
+    assert severity.floor(Recall(group="vehicles", issue="The owner's manual has a typo.", **v))[0] == "medium"
 
 
 # ---------- fact checks ----------
@@ -78,15 +83,19 @@ def test_unquoted_ontario_in_yaml():
     assert wl.household.province == "ON"
 
 
-def test_new_watchlist_items_get_full_window(tmp_path, monkeypatch):
+def test_window_is_90_days_unless_the_last_complete_download_is_older(tmp_path, monkeypatch):
+    # Review O1: one window, no overlap or new-item branch; what's new is decided by version.
     import argparse
     from datetime import date
     from recallwatch import main, state
     monkeypatch.setattr(state, "STATE", tmp_path / "state.json")
-    state.record_success(date(2026, 12, 3), ["item-a"], {"HC": True, "TC": True})
     args = argparse.Namespace(since=None)
-    assert main._since(args, date(2026, 12, 10), ["item-a"]) == date(2026, 11, 26)          # last run − 7 days
-    assert main._since(args, date(2026, 12, 10), ["item-a", "item-b"]) == date(2026, 9, 11)  # new item → 90 days
+    assert main._since(args, date(2026, 12, 10)) == date(2026, 9, 11)            # first run
+    state.record_success(date(2026, 12, 3), ["item-a"], {state.SOURCE: True})
+    assert main._since(args, date(2026, 12, 10)) == date(2026, 9, 11)            # recent success: still 90 days
+    state.record_success(date(2026, 12, 4), [], {state.SOURCE: False})
+    assert main._since(args, date(2027, 4, 1)) == date(2026, 12, 3)              # failing since: reach back
+    assert main._since(argparse.Namespace(since=date(2026, 12, 1)), date(2026, 12, 10)) == date(2026, 12, 1)
 
 
 def test_fact_check_compares_whole_values_not_substrings():
@@ -130,26 +139,23 @@ def test_booster_seats_are_treated_like_car_seats():
                                      category="Booster Seat - Child Car Seat", **base))
     titled = severity.apply(Recall(recall_id="HC-3", title="Graco TurboBooster booster seats recalled",
                                    category="", **base))
-    truck = severity.apply(Recall(recall_id="TC-4", title="Transport Canada recall 4 - FORD (Seats)",
-                                  category="Truck", system="Seats", **base))
+    truck = severity.apply(Recall(recall_id="HC-4", title="Transport Canada Recall - 2026602 - FORD",
+                                  category="Truck", issue="The driver's seat frame may crack.", **base))
     for r in (booster, combined, titled):
         assert r.severity_floor == "urgent", r.recall_id
     assert truck.severity_floor != "urgent"           # a vehicle's own seats aren't a child seat
 
 
 def test_last_success_is_per_source_and_waits_for_a_failed_one(tmp_path, monkeypatch):
-    # Review B1: one failing source must not stop the other from moving forward, and the shared window
-    # must reach back to the source that is furthest behind.
+    # Review B1: a failed source keeps its old date, and the shared window reaches back to it.
     from datetime import date
     from recallwatch import state
     monkeypatch.setattr(state, "STATE", tmp_path / "state.json")
-    state.record_success(date(2026, 11, 1), ["a"], {"HC": True, "TC": True})
-    state.record_success(date(2026, 12, 1), ["a", "b"], {"HC": True, "TC": False})
-    assert state.last_success() == date(2026, 11, 1)            # TC still at its last good date
+    state.record_success(date(2026, 11, 1), ["a"], {"A": True, "B": True})
+    state.record_success(date(2026, 12, 1), ["a", "b"], {"A": True, "B": False})
+    assert state.last_success() == date(2026, 11, 1)            # B still at its last good date
     assert state.known_items() == {"a", "b"}
-    state.record_success(date(2026, 12, 8), [], {"HC": True, "TC": True})
+    state.record_success(date(2026, 12, 8), [], {"A": True, "B": True})
     assert state.last_success() == date(2026, 12, 8)
-    state.record_success(date(2026, 12, 9), [], {"HC": True, "New source": False})
+    state.record_success(date(2026, 12, 9), [], {"A": True, "C": False})
     assert state.last_success() is None                         # a source that never succeeded: full window
-    (tmp_path / "state.json").write_text('{"last_success": "2026-10-01", "items": []}')   # old file format
-    assert state.last_success() == date(2026, 10, 1)

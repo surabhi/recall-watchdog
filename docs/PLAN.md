@@ -1,5 +1,7 @@
 # Recall Watchdog — Multi-Agent Pipeline · Planning Doc
 
+> **Out of date in places (2026-12-03).** The adversarial-review changes (`docs/ADVERSARIAL_REVIEW.md`, "Status") changed some of what's described here: vehicles now come from the recalls-rappels index and pages (no Transport Canada CSVs); there is one state file, `data/state.json` (no `seen.json` / `open_matches.json`); matches are one list `matches.json` with ids `m1…` (no `pairs.json`, no `food-1` ids); the window is always 90 days (no 7-day overlap); and `recallwatch open`, `receipts` and `clean` were removed. Where this document and the code disagree, the code and README are right.
+
 _Created 2026-12-03 · v3 (2026-12-03): Canada only, Markdown report; **data sources checked against the live government feeds** (§5); a scope for today (§0) · Status: ready to build · Same architecture as `../news-digest`_
 
 ## 0. Build today (v1) vs. later

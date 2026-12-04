@@ -36,13 +36,15 @@ DENIED = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "Web
 #       ROOT, HOME and DATA_DIR are passed too, so a test's temporary folders are the ones the server uses.
 # WHO CALLS: run_matcher, run_agents and read_receipts, before each `claude -p`.
 def write_mcp_config(run_dir: Path) -> Path:
+    path = run_dir / "mcp.json"
+    if path.exists():                      # one per run folder; every session of the run uses the same one
+        return path
     cfg = {"mcpServers": {"recallwatch": {
         "command": sys.executable,
         "args": ["-m", "recallwatch.mcp_server"],
         "env": {"RECALLWATCH_RUN_DIR": str(run_dir.resolve()), "RECALLWATCH_ROOT": str(config.ROOT),
                 "RECALLWATCH_HOME": str(config.HOME), "RECALLWATCH_DATA_DIR": str(config.DATA_DIR)},
     }}}
-    path = run_dir / "mcp.json"
     path.write_text(json.dumps(cfg, indent=1))
     return path
 
@@ -54,7 +56,7 @@ def write_mcp_config(run_dir: Path) -> Path:
 # WHO CALLS: run_agents. (Not the matcher's prompt: that's catalog.build_prompt.)
 def build_prompt(meta: dict) -> str:
     runbook = (config.PROMPTS_DIR / "director_runbook.md").read_text()
-    matches = sum(meta["pairs_by_group"].values())
+    matches = meta["matches"]
     return (runbook
             + "\n\n## This run\n"
             + f"- Matches found by the recall-matcher: {matches}\n"

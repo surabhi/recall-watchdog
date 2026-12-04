@@ -1,6 +1,5 @@
 [window]
 first_run_days = 90
-overlap_days = 7
 
 [fetch]
 seconds_between_pages = 1.0

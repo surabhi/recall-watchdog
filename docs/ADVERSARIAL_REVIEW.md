@@ -2,6 +2,39 @@
 
 The job here is to argue against the design: what's overkill, what should be simpler, and what's broken or wasteful. Everything was checked against the code in the working tree and the real data in `data/` and `runs/`.
 
+## Status (updated 2026-12-03, same day)
+
+Every item below was fixed, in two commits after the working tree was committed (`aba350c`):
+
+- **Bugs and inefficiencies** (`1c90e4e`): B1–B6 and I1–I7.
+- **Overkill** (the commit after it): O1–O11.
+
+Decisions you made for the fixes: O11 was checked first, and three real vehicle pages parsed to exactly the same make/model/year rows as the CSV. Receipt items look back 30 days before purchase. Progress is saved per source. `open` and `receipts` were dropped because you only read the report.
+
+| ID | What changed |
+|---|---|
+| B1 | Whenever matching finishes, the run records what it checked and matched, even if the download partly failed. Only the download window waits (it reaches back to the last complete download). |
+| B2 | A summary-only recall counts as checked after 3 runs (`pipeline.SUMMARY_TRIES`). If its page loads later, it's matched again (versions now look like `date` vs `date|summary`). |
+| B3 | `Online` and `Possibly other provinces…` count like `National`. |
+| B4 | Fixed by the flock lock (O8). |
+| B5 | `RECALLWATCH_HOME` moves `data/`, `runs/` and `output/` together. Your real old state files are migrated on the next run (see O4). That first run will still re-check 90 days once, because the old `seen.json` was in the pre-redesign format. |
+| B6 | Leftover receipt copies deleted. Pruning also removes any `receipts/` folder left in a run folder. |
+| I1 | A new receipt item looks back 30 days before its purchase date (`[receipts] lookback_days`). The matcher prompt splits items into known items (compared only with recalls marked `"new": true`) and new items (compared with everything). |
+| I2 | A failed write-up keeps its matches as pending in `state.json`. The next run reruns only the director, not the matcher. |
+| I3 | `recalls.json` holds only the catalog recalls plus those of pending write-ups. |
+| I4 | The index is fetched once per run with a conditional GET (`ETag` / `Last-Modified`; the server supports both). |
+| I5 / O9 | Only the `SubagentStop` hook remains, kept as a hooks example. |
+| I6 | Receipt image hashes are cached by size and mtime in `data/cache/receipt_hashes.json`. |
+| I7 / O6 | Run folders and cached pages older than `[runs] keep_days` (90) are pruned after every run. The `clean`, `open` and `receipts` commands were removed. |
+| O1 | The window is always 90 days, or further back if the last complete download is older. `overlap_days` and the new-item window branch are gone. `--since` is a debug option that records nothing (fixes L2), and argparse now validates its date (L14). |
+| O2 / O3 | One `Match` model and one `matches.json` (`{"matches": [...], "worth_candidates": [...]}`), with ids `m1…`. Removed: `pairs.json`, `catalog_ids.json` (derived from `catalog.jsonl`), `worth_candidates.json`, `metrics.json` (costs are in `meta.json`). `mcp.json` is written once. The risk stage uses `match_ids`. |
+| O4 | One `data/state.json` (version 2) replaces `state.json` + `seen.json` + `open_matches.json`. Old files are migrated automatically on first load and renamed `*.bak`. `dismiss` takes the run lock (L3). |
+| O5 | The MCP server loads the run once (plain singleton). |
+| O7 | `append_item` appends at the end of the file when `items:` is the last section. Otherwise it prints the YAML to paste by hand. |
+| O8 | `fcntl.flock` replaces the PID-file lock. |
+| O10 | Consumer floor: urgent only for infant products and specific hazards; high for fire, burns, shock and cuts; otherwise medium. Only the notice's own fields are searched. On the 54 real consumer recalls: 13 urgent / 23 high / 18 medium (was 42 / 12 / 0). |
+| O11 | `sources/tc.py`, the 200 MB monthly CSV, the dedupe and the URL mapping are gone. Vehicles come from the same index and page parser. The `_parse_pipe_list` comma bug (L16) was fixed too, since it now parses every vehicle page. Note: a vehicle recall appears once it's on recalls-rappels (4 of 138 weren't there yet on 2026-12-03). Vehicle rows go into the catalog once, not three times (products, vehicles and affected text). A live 90-day dry run on a copy of your data: 435 recalls (155 vehicles, all with rows), 0 unreadable pages, catalog ~246k characters (~61k tokens; the CSV version was ~217k for 16 fewer recalls). |
+
 ## Ground rules (from your answers)
 
 - **Taken as given, not challenged:** the LLM recall-director (a learning goal) and AI-only matching in one `claude -p` call with no code backstop. Only how well they're built is reviewed.

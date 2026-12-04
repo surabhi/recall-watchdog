@@ -3,8 +3,9 @@
 1. A JSON index (all recalls, summary fields only), downloaded in bulk and cached.
 2. Each recall's detail page, which has the affected-products table (UPCs, models,
    lot codes), distribution, dates, class and contact phone numbers; parsed with BeautifulSoup.
-Covers consumer, food, health, and Transport Canada's child-seat and tire records. A page that can't be
-fetched or parsed falls back to index fields, so no recall is ever dropped. Entry: load_recalls.
+Covers consumer, food, health and every Transport Canada record (vehicles, child seats, tires): TC pages
+list "YEAR | MAKE | MODEL", which becomes vehicle rows. A page that can't be fetched or parsed falls back
+to index fields, so no recall is ever dropped. Entry: load_recalls.
 """
 
 from __future__ import annotations
@@ -34,15 +35,6 @@ ORG_TO_GROUP: dict[str, Group] = {
     "Controlled substances and cannabis": "health",
     "Communications and Public Affairs Branch": "consumer",
 }
-# WHAT: Transport Canada index categories kept from this index instead of the TC CSVs: any category that
-#       mentions a seat or a tire ("Child Car Seat", "Booster Seat", "Booster Seat - Child Car Seat",
-#       "Tire", "Car - Tire", ...).
-# WHY:  Child car seats and booster seats are not in the vehicle CSVs at all (verified 2026-12-03: no seat
-#       category in the CSV), so this index is their only source. Categories are combined with " - ", so an
-#       exact-name check silently dropped every booster-seat recall. Tires ARE in both sources (e.g. recall
-#       2026546); pipeline._dedupe_tc keeps the page version, so matching broadly here is safe.
-TC_INDEX_CATEGORY = re.compile(r"\b(seat|tire)s?\b", re.I)
-
 # WHAT: The province names that appear in "Distribution" (phone numbers use facts.PHONE_RE).
 # WHY:  Provinces drive the "sold outside your province" flag.
 # REVIEW(U6): duplicates schemas.PROVINCES.values(); derive it from there plus the two "National" values.
@@ -86,36 +78,13 @@ def fetch_index(client: httpx.Client) -> list[dict]:
     return data
 
 
-# WHAT: Transport Canada recall number -> its official recalls-rappels page, from the index's TC entries
-#       (titled "Transport Canada Recall - 2026440 - TOYOTA").
-# WHY:  The vehicle CSVs have no URL, and the page address includes a make slug that can't be built
-#       reliably, so the real link is looked up here.
-# WHO CALLS: pipeline.prepare, which passes the map to sources.tc.load_recalls.
-def tc_recall_urls(index: list[dict]) -> dict[str, str]:
-    out = {}
-    for r in index:
-        m = re.search(r"Recall - (\d{6,})", r.get("Title", ""))
-        if r.get("Organization") == "TC" and m and r.get("URL"):
-            out[m.group(1)] = r["URL"]
-    return out
-
-
-# WHAT: Index entries updated on or after `since` (ISO date strings compare correctly), skipping
-#       Transport Canada vehicle entries.
-# WHY:  Selecting by "Last updated" catches updated notices; vehicles come from the richer TC CSVs,
-#       except child/booster seats and tires (TC_INDEX_CATEGORY).
+# WHAT: Index entries updated on or after `since` (ISO date strings compare correctly).
+# WHY:  Selecting by "Last updated" catches updated notices. Transport Canada vehicle recalls come from here
+#       too (review O11: 134 of 138 recalls in the Transport Canada CSV were also in this index, and their
+#       pages give the same make/model/year rows), which replaced a 200 MB monthly CSV download.
 # WHO CALLS: load_recalls.
 def select_window(index: list[dict], since: date) -> list[dict]:
-    out = []
-    for r in index:
-        updated = r.get("Last updated") or ""
-        if updated < since.isoformat():
-            continue
-        org = r.get("Organization", "")
-        if org == "TC" and not TC_INDEX_CATEGORY.search(r.get("Category") or ""):
-            continue  # other vehicles come from the Transport Canada CSVs
-        out.append(r)
-    return out
+    return [r for r in index if (r.get("Last updated") or "") >= since.isoformat()]
 
 
 # WHAT: The source group for an index entry (TC -> vehicles; otherwise ORG_TO_GROUP, default consumer).
@@ -128,8 +97,7 @@ def group_for(entry: dict) -> Group:
 
 
 # WHAT: The publisher label (CFIA / TC / HC) shown in agent views.
-# WHY:  Agents and _dedupe_tc need to know which agency issued the notice (TC entries from this index
-#       are the ones that may duplicate a CSV recall).
+# WHY:  Agents and the report show which agency issued the notice.
 # WHO CALLS: parse_detail, from_index_only.
 def publisher_for(entry: dict) -> str:
     org = entry.get("Organization", "")
@@ -260,15 +228,16 @@ def _parse_table(table: Tag) -> list[Product]:
     return products
 
 
-# WHAT: Parse Transport Canada's "YEAR | MAKE | MODEL, ..." list (car-seat pages) into one Product per
-#       make/model, with the years as codes.
-# WHY:  Car-seat pages have no table; this gives the matcher brand/model and gives vehicle rows their years.
+# WHAT: Parse Transport Canada's "YEAR | MAKE | MODEL, YEAR | MAKE | MODEL" list (vehicle, child-seat and
+#       tire pages) into one Product per make/model, with the years as codes.
+# WHY:  These pages have no table; this gives the matcher brand/model and gives vehicle rows their years.
+#       Entries are split only at a comma followed by the next "YEAR |", so a model name that itself contains
+#       a comma ("B-SAFE 35, ELITE") stays whole (review L16). Years may be printed as "2026.0".
 # WHO CALLS: parse_detail, only when the affected-products section has no table but contains "|".
-# REVIEW(L16): splitting on "," breaks a model name that contains a comma.
 def _parse_pipe_list(text: str) -> list[Product]:
-    """Transport Canada style: '2020 | BRITAX | B-SAFE 35, 2021 | BRITAX | …'."""
+    """Transport Canada style: '2020 | BRITAX | B-SAFE 35, 2021.0 | BRITAX | …'."""
     products: dict[tuple[str, str], Product] = {}
-    for chunk in text.split(","):
+    for chunk in re.split(r",\s*(?=\d{4}(?:\.0)?\s*\|)", text):
         bits = [b.strip() for b in chunk.split("|")]
         if len(bits) != 3:
             continue
@@ -283,7 +252,7 @@ def _parse_pipe_list(text: str) -> list[Product]:
 
 # WHAT: Build a full Recall from a detail page: summary fields, additional info, affected products
 #       (table or pipe list), issue / what-to-do sections, provinces, phone numbers, class, and vehicle
-#       rows for TC car-seat/tire pages. raw_text is the main text without the "Get notified" footer.
+#       rows for Transport Canada pages. raw_text is the main text without the "Get notified" footer.
 # WHY:  This is the record every later step relies on for matching, quoting and fact checking.
 #       Fallbacks to index fields keep a recall usable when a section is missing.
 #       Text fields are capped (affected 4k, raw 12k chars) to keep recalls.json and agent views bounded.
@@ -366,7 +335,7 @@ def parse_detail(html: str, entry: dict) -> Recall:
 # WHAT: A Recall built from index fields only (details_available=False).
 # WHY:  "Never silently drop a recall": when a page can't be fetched or parsed, the recall still goes
 #       through the matcher, and the report says some details were unavailable.
-#       details_available=False also keeps it out of seen.json, so it's matched again once the page loads.
+#       details_available=False keeps it from counting as checked for a few runs (pipeline.SUMMARY_TRIES).
 # WHO CALLS: load_recalls, when fetch_detail returned None or parse_detail raised.
 def from_index_only(entry: dict) -> Recall:
     """Fallback when the detail page can't be fetched or parsed: keep the recall."""

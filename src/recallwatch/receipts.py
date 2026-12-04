@@ -2,7 +2,7 @@
 
 Code side of the receipt-reader agent: find new purchase folders (scan), stage their images for it
 (stage), validate and store what it saves (save, via the save_receipt MCP tool), and turn stored rows into
-unexpired watchlist items (active_items). Also backs `recallwatch receipts` / `list` / `promote`.
+unexpired watchlist items (active_items). Also backs `recallwatch list` / `promote`.
 
 Layout of the receipts folder (default ./receipts):
 
@@ -148,7 +148,7 @@ def scan() -> list[dict]:
 
 
 # WHAT: Subfolders with images but no YYYY-MM-DD date in the name.
-# WHY:  Shown as a warning in `recallwatch receipts`, since their date has to be read from the image.
+# WHY:  Shown as a warning in `recallwatch list`, since their date has to be read from the image.
 # WHO CALLS: show.
 def undated_folders() -> list[str]:
     root = folder()
@@ -277,7 +277,7 @@ def _expired(raw: dict, today: date) -> bool:
 
 
 # WHAT: Text for "checked until": a date, "always", or "always (purchase date unreadable)".
-# WHY:  `recallwatch receipts` tells the user how long each receipt item keeps being checked.
+# WHY:  `recallwatch list` tells the user how long each receipt item keeps being checked.
 # WHO CALLS: by_date.
 def _check_until(raw: dict) -> str:
     days, bought = keep_days(raw["category"]), _purchased(raw)
@@ -317,7 +317,7 @@ def active_items(today: date | None = None) -> tuple[list[Item], int]:
 
 
 # WHAT: Every purchase (newest first) with its items, ids, and checked-until / expired status.
-# WHY:  Data for `recallwatch receipts` / `list`, and the ids that `promote` accepts.
+# WHY:  Data for `recallwatch list`, and the ids that `promote` accepts.
 # WHO CALLS: show.
 def by_date(today: date | None = None) -> list[dict]:
     """Every purchase, newest first: {date, store, folder, items: [{item_id, label, category, until, expired}]}."""
@@ -338,11 +338,11 @@ def by_date(today: date | None = None) -> list[dict]:
     return out
 
 
-# WHAT: Text for `recallwatch receipts`: the folder, warnings (undated folders, purchases not yet read)
+# WHAT: The receipts part of `recallwatch list`: the folder, warnings (undated folders, purchases not yet read)
 #       and items grouped by purchase date.
 # WHY:  Shows the user exactly what was taken from their receipts and how long each item is checked.
 #       Plain code, no agent, so checking your receipts never uses Claude.
-# WHO CALLS: main.main for `recallwatch receipts` and `recallwatch list`.
+# WHO CALLS: main.main for `recallwatch list`.
 def show(today: date | None = None) -> str:
     groups = by_date(today)
     lines = [f"Receipt folder: {folder()}  (one folder per purchase date, e.g. receipts/2026-11-20/)"]
@@ -373,7 +373,7 @@ def promote(item_id: str) -> str:
     items, _ = active_items()
     match = [i for i in items if _item_id(i) == item_id]
     if not match:
-        return f"No active receipt item {item_id}. See `recallwatch receipts`."
+        return f"No active receipt item {item_id}. See `recallwatch list`."
     it = match[0]
     entry = {"category": it.category, "brand": it.brand, "product": it.product}
     if it.purchased:

@@ -1,5 +1,5 @@
 """Hardening: near misses shown, receipt image handling and log redaction, the trace hook, the MCP run
-cache, atomic state and the run lock, TC links, agent tool lists and models, and `clean`."""
+cache, atomic state and the run lock, agent tool lists and models, and `clean`."""
 
 import io
 import json
@@ -13,7 +13,6 @@ import pytest
 
 from conftest import FOOD_QUOTE
 from recallwatch import config, mcp_server, pipeline, receipts, render, run, stages, state, trace_hook
-from recallwatch.sources import tc
 
 ROOT = Path(__file__).parents[1]
 PNG = bytes.fromhex(
@@ -88,15 +87,11 @@ def test_trace_hook_command_skips_python_outside_a_run():
 
 # ---------- MCP server caches the run ----------
 
-def test_mcp_server_reuses_the_run_until_pairs_change(run_dir, monkeypatch):
+def test_mcp_server_loads_the_run_once(run_dir, monkeypatch):
     monkeypatch.setenv("RECALLWATCH_RUN_DIR", str(run_dir))
-    mcp_server._cache.clear()
+    monkeypatch.setattr(mcp_server, "_RUN", None)
     first = mcp_server._run()
-    assert mcp_server._run() is first
-    pairs = run_dir / "pairs.json"
-    pairs.write_text(pairs.read_text())
-    os.utime(pairs, ns=(1, 1))                   # pairs.json changed (finish_matching rewrote it)
-    assert mcp_server._run() is not first
+    assert mcp_server._run() is first and first.dir == run_dir
 
 
 # ---------- atomic writes and the run lock ----------
@@ -107,40 +102,21 @@ def test_write_atomic_leaves_no_temp_file(tmp_path):
     assert target.read_text() == "{}" and [p.name for p in target.parent.iterdir()] == ["seen.json"]
 
 
-def test_run_lock_blocks_a_second_run_and_takes_over_a_stale_lock(tmp_path, monkeypatch):
+def test_run_lock_blocks_a_second_run_and_survives_crashed_runs(tmp_path, monkeypatch):
     monkeypatch.setattr(state, "LOCK", tmp_path / "run.lock")
     with state.RunLock():
         assert (tmp_path / "run.lock").read_text() == str(os.getpid())
         with pytest.raises(SystemExit, match="in progress"):
             state.RunLock().__enter__()
-    assert not (tmp_path / "run.lock").exists()
-    dead = subprocess.Popen([sys.executable, "-c", "pass"])
-    dead.wait()
-    (tmp_path / "run.lock").write_text(str(dead.pid))       # left behind by a crashed run
-    with state.RunLock():
-        assert (tmp_path / "run.lock").read_text() == str(os.getpid())
-    (tmp_path / "run.lock").write_text("")                  # review B4: crashed before writing its pid
-    with state.RunLock():
-        assert (tmp_path / "run.lock").read_text() == str(os.getpid())
+        with pytest.raises(SystemExit, match="in progress"):
+            state.dismiss("HC-1")                              # dismiss waits for the run (review L3)
+    for leftover in ("99999999", ""):                         # a dead pid, or a crash before writing it (B4)
+        (tmp_path / "run.lock").write_text(leftover)
+        with state.RunLock():
+            assert (tmp_path / "run.lock").read_text() == str(os.getpid())
 
 
-# ---------- TC links, agent permissions and models, cleanup ----------
-
-def test_tc_recalls_link_to_real_pages(monkeypatch):
-    rows = tc.rows_from_csv_text((ROOT / "tests" / "fixtures" / "tc_sample.csv").read_text(encoding="utf-8"),
-                                 date(2000, 1, 1))
-    numbers = sorted({r["RECALL_NUMBER_NUM"].split(".")[0] for r in rows})
-    recalls = {r.recall_id: r for r in tc.to_recalls(rows, {numbers[0]: "https://recalls-rappels.canada.ca/en/alert-recall/x-toyota"})}
-    assert recalls[f"TC-{numbers[0]}"].url.endswith("x-toyota")                   # from the HC index
-    assert recalls[f"TC-{numbers[1]}"].url == config.TC_RECALL_PAGE.format(number=numbers[1])   # TC database page
-
-
-def test_tc_recall_urls_from_index():
-    from recallwatch.sources import hc
-    index = [{"Organization": "TC", "Title": "Transport Canada Recall - 2026440 - TOYOTA", "URL": "https://a/2026440-toyota"},
-             {"Organization": "CFIA", "Title": "Recall - 1234567", "URL": "https://b"}]
-    assert hc.tc_recall_urls(index) == {"2026440": "https://a/2026440-toyota"}
-
+# ---------- agent permissions and models, cleanup ----------
 
 def test_director_session_allows_exactly_its_agents_tools():
     tools = set()

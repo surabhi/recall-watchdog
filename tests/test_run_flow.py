@@ -22,10 +22,10 @@ MATCHES = [
 
 
 def risk_for(r: stages.Run) -> dict:
-    by_recall = {p.recall_id: p.pair_id for p in r.pairs.values()}
+    by_recall = {m.recall_id: m.id for m in r.matches.values()}
     sev = {"HC-83033": "medium", "HC-83023": "medium", "HC-1": "urgent"}
-    return {"entries": [{"entry_id": f"e{n}", "pair_ids": [pid], "severity": sev[rid], "severity_reason": "x"}
-                        for n, (rid, pid) in enumerate(sorted(by_recall.items()), 1)], "worth_knowing": []}
+    return {"entries": [{"entry_id": f"e{n}", "match_ids": [mid], "severity": sev[rid], "severity_reason": "x"}
+                        for n, (rid, mid) in enumerate(sorted(by_recall.items()), 1)], "worth_knowing": []}
 
 
 def report_for(risk: dict) -> dict:
@@ -55,12 +55,10 @@ def harness(tmp_path, monkeypatch):
     def fake_prepare(run_dir, wl_, since, today, is_example, log=print):
         write_prepared_run(run_dir)
         meta = json.loads((run_dir / "meta.json").read_text())
-        meta["sources_ok"] = {"Health Canada / CFIA": True, "Transport Canada": True}
+        meta["sources_ok"] = {state.SOURCE: True}
         if h["nothing_new"]:
             meta["recalls_to_match"] = 0
         (run_dir / "meta.json").write_text(json.dumps(meta))
-        # like the real prepare: earlier matches still waiting for a write-up
-        (run_dir / "pending.json").write_text(json.dumps(list(state.load_seen()["pending"].values())))
         return meta
 
     def fake_matcher(run_dir, log=print):
@@ -87,8 +85,8 @@ def harness(tmp_path, monkeypatch):
     return h
 
 
-def go(no_receipts: bool = True) -> int:
-    return main.cmd_run(argparse.Namespace(since=None, dry_run=False, no_open=False, no_receipts=no_receipts))
+def go(no_receipts: bool = True, since=None) -> int:
+    return main.cmd_run(argparse.Namespace(since=since, dry_run=False, no_open=False, no_receipts=no_receipts))
 
 
 def test_success_writes_per_run_report_and_latest_records_state_and_notifies(harness):
@@ -98,7 +96,7 @@ def test_success_writes_per_run_report_and_latest_records_state_and_notifies(har
     assert report.name == "2026-12-03_090000.md" and (report.parent / "latest.md").read_text() == report.read_text()
     assert "Agent headline" in report.read_text()
     assert state.last_success() is not None
-    assert len(state.load_open()) == 3
+    assert len(state.open_matches()) == 3
 
 
 def test_reported_match_stays_visible_until_dismissed_and_reports_never_overwrite(harness):
@@ -127,7 +125,7 @@ def test_matcher_failure_still_reports_and_notifies_but_records_nothing(harness)
     assert "couldn't finish this time" in text and "does NOT mean" in text
     assert "No new recalls matched" not in text
     assert "couldn't finish" in message
-    assert state.last_success() is None and state.load_seen()["recalls"] == {}
+    assert state.last_success() is None and state.load()["checked"] == {}
 
 
 def test_director_failure_shows_every_match_then_only_the_write_up_is_redone(harness):
@@ -140,17 +138,17 @@ def test_director_failure_shows_every_match_then_only_the_write_up_is_redone(har
     assert config.MEDICINE_STEP in text                               # medicine rule holds in fallbacks too
     assert urgent and "Urgent recall" in message                      # severity from the code floor (crib)
     # Review I2: the matcher's work is kept: recalls are checked, the matches wait for a write-up.
-    seen = state.load_seen()
-    assert state.load_open() == {} and len(seen["pending"]) == 3 and seen["matched"] == {}
-    assert "HC-83033" in seen["recalls"]
+    st = state.load()
+    assert state.open_matches() == {} and [v["written"] for v in st["reported"].values()] == [False] * 3
+    assert "HC-83033" in st["checked"]
 
     harness.update(director="ok", nothing_new=True)                    # next run: no new recalls at all
     assert go() == 0
     assert harness["matcher_calls"] == 1                               # matching was not repeated
     text = harness["notes"][-1][1].read_text()
     assert text.count("Agent headline") == 3 and "Written by code" not in text
-    seen = state.load_seen()
-    assert seen["pending"] == {} and len(seen["matched"]) == 3 and len(state.load_open()) == 3
+    assert [v["written"] for v in state.load()["reported"].values()] == [True] * 3
+    assert len(state.open_matches()) == 3
 
 
 def test_missing_report_stage_falls_back_with_agent_severity(harness):
@@ -176,20 +174,19 @@ def test_stale_report_is_detected(run_dir):
 
 
 def test_failed_source_still_saves_what_was_checked_but_holds_its_window(harness, monkeypatch):
-    # Review B1: matches from the working source are recorded (not reported as new on every run), and
-    # only the failed source's window waits.
+    # Review B1: what was checked is recorded (not reported as new on every run); only the window waits.
     real = pipeline.prepare
 
     def tc_down(run_dir, *a, **kw):
         meta = real(run_dir, *a, **kw)
-        meta["sources_ok"]["Transport Canada"] = False
+        meta["sources_ok"][state.SOURCE] = False
         (run_dir / "meta.json").write_text(json.dumps(meta))     # prepare writes meta.json; later steps re-read it
         return meta
     monkeypatch.setattr(pipeline, "prepare", tc_down)
     assert go() == 0
     assert "Transport Canada couldn't be checked" in harness["notes"][-1][1].read_text()
-    assert state.last_success() is None                     # TC has never fully succeeded: full window next run
-    assert len(state.load_open()) == 3 and len(state.load_seen()["recalls"]) == 3
+    assert state.last_success() is None                     # never fully succeeded: full window next run
+    assert len(state.open_matches()) == 3 and len(state.load()["checked"]) == 3
     assert go() == 0
     assert "No new recalls matched" in harness["notes"][-1][1].read_text()   # not re-reported as new
 
@@ -229,3 +226,10 @@ def test_receipt_images_are_deleted_after_reading_and_reader_skipped_when_nothin
     monkeypatch.setattr(receipts.subprocess, "run", lambda *a, **k: __import__("subprocess").CompletedProcess(a, 1, "", "bad"))
     assert go(no_receipts=False) == 0
     assert seen_during_read == [True]                                   # reader not started for nothing
+
+
+def test_since_run_records_nothing(harness):
+    # Review L2/O1: --since is a debugging run; recording it could skip days it never downloaded.
+    from datetime import date
+    assert go(since=date(2026, 12, 1)) == 0
+    assert state.load()["checked"] == {} and state.last_success() is None and state.open_matches() == {}

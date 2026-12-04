@@ -31,12 +31,20 @@ def test_append_keeps_comments_layout_and_indentation(wl_file):
     assert len(data["items"]) == len(yaml.safe_load(EXAMPLE.read_text())["items"]) + 1
 
 
-def test_append_to_empty_flow_list_and_before_a_later_key(wl_file):
-    wl_file.write_text("# mine\nitems: []   # nothing yet\nhousehold:\n  province: \"ON\"\n")
+def test_append_to_empty_flow_list(wl_file):
+    wl_file.write_text("# mine\nhousehold:\n  province: \"ON\"\nitems: []   # nothing yet\n")
     watchlist.append_item({"category": "food", "brand": "PC", "product": "cookies"})
     data = yaml.safe_load(wl_file.read_text())
     assert data["items"] == [{"category": "food", "brand": "PC", "product": "cookies"}]
     assert data["household"] == {"province": "ON"} and wl_file.read_text().startswith("# mine\n")
+
+
+def test_append_refuses_when_items_is_not_last_and_shows_the_yaml(wl_file):
+    original = "# mine\nitems: []\nhousehold:\n  province: \"ON\"\n"
+    wl_file.write_text(original)
+    with pytest.raises(SystemExit, match="add this under it by hand:\n- category: food"):
+        watchlist.append_item({"category": "food", "brand": "PC", "product": "cookies"})
+    assert wl_file.read_text() == original
 
 
 def test_append_creates_the_file_and_skips_duplicates(wl_file):
