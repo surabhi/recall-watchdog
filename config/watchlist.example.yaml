@@ -1,8 +1,8 @@
 # Copy to config/watchlist.yaml (gitignored) and replace with your own items,
 # or run `uv run recallwatch add`.
 household:
-  province: "ON"          # 2-letter code in quotes; used to flag food recalls sold only elsewhere
-  kids_under_3: true      # raises severity for infant products
+  province: "BC"          # 2-letter code in quotes; used to flag food recalls sold only elsewhere
+  kids_under_3: false      # raises severity for infant products
 
 # Recalls in these categories are shown under "Worth knowing" even if they
 # aren't your exact product (urgent/high only, max 5). Free text: write them
