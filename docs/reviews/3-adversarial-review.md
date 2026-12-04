@@ -40,7 +40,7 @@ Decisions you made for the fixes: O11 was checked first, and three real vehicle 
 - **Taken as given, not challenged:** the LLM recall-director (a learning goal) and AI-only matching in one `claude -p` call with no code backstop. Only how well they're built is reviewed.
 - **Receipts are core.** You'll add screenshots weekly, so receipt cost problems are fixed here, not cut.
 - **The WHAT/WHY/WHO CALLS comment style is wanted.** It isn't flagged.
-- Earlier findings are referenced by their ID (`H2`, `M3`, `L4`, `U1`…) from `CODE_REVIEW_2026-12-03.md` and the `REVIEW(...)` markers in the code. They aren't repeated. Everything without an ID is **new**.
+- Earlier findings are referenced by their ID (`H2`, `M3`, `L4`, `U1`…) from [the second code review](2-second-code-review.md) and the `REVIEW(...)` markers in the code. They aren't repeated. Everything without an ID is **new**.
 
 ## 1. Verdict
 

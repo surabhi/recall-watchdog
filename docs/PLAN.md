@@ -10,10 +10,10 @@ Built and running end to end. History, all on 2026-12-03:
 |---|---|
 | v1 | Code prefilter + 4 parallel match-judges (one per source group) under the recall-director; Transport Canada vehicle CSVs; `seen.json` state |
 | Receipts | Receipt-reader agent: purchase screenshots → a separate, expiring item list (§5.4) |
-| Matching redesign | The prefilter, brand aliases and match-judges were replaced by **one recall-matcher call** that compares the items with the recalls and must quote each recall word for word. See `CODE_REVIEW.md` §2a |
-| Adversarial review | Bugs, inefficiencies and overkill fixed (`ADVERSARIAL_REVIEW.md`, "Status"): one state file, one match list, vehicles from the recall pages instead of the CSVs, 90-day window, 30-day receipt lookback, pending write-ups, automatic pruning, fewer CLI commands |
+| Matching redesign | The prefilter, brand aliases and match-judges were replaced by **one recall-matcher call** that compares the items with the recalls and must quote each recall word for word. See [the first code review](reviews/1-first-code-review.md) §2a |
+| Adversarial review | Bugs, inefficiencies and overkill fixed ([the adversarial review](reviews/3-adversarial-review.md), "Status"): one state file, one match list, vehicles from the recall pages instead of the CSVs, 90-day window, 30-day receipt lookback, pending write-ups, automatic pruning, fewer CLI commands |
 
-Still to do (later): the matching eval set and a matcher tripwire (§11; review H2), and the open findings still marked `REVIEW(<id>)` in the code.
+Since then: a **matching eval** on frozen real recalls (§11, `evals/`) and an **exact-code tripwire** (§3.1). Still to do: the open findings marked `REVIEW(<id>)` in the code (engineering polish).
 
 ## 1. Goal
 
@@ -41,7 +41,7 @@ You keep a **watchlist of things your household owns**: car seats, cribs, stroll
 | 1 | Framework | **`claude -p`** + agents in `.claude/agents/*.md` + a local Python **MCP server** + one **hook** (trace). No Claude API, no Agent SDK |
 | 2 | Country | **Canada only**: Health Canada, CFIA and Transport Canada recalls, all from recalls-rappels.canada.ca |
 | 3 | Sensitive data | No accounts, email, VINs or allergy info. Receipts: the receipt-reader reads the whole image, but only products, sizes, categories, store and date are stored |
-| 4 | Matching | **AI only, one call** (recall-matcher, Sonnet), with **no code backstop** (your choice). Code checks that every match names a real item and recall and quotes the recall word for word |
+| 4 | Matching | **AI, one call** (recall-matcher, Sonnet). Code checks that every match names a real item and recall and quotes the recall word for word. The only code backstop is an **exact-code tripwire** (your UPC, model or lot printed in the recall), which can add a match but never remove one (`[matching] code_tripwire`) |
 | 5 | Missing vs. false alarms | **Missing a real recall is worse than a false alarm.** Uncertain cases are `check_label`; near misses are listed in the report |
 | 6 | Severity | **Code sets a minimum** from official fields; agents can raise severity, never lower it |
 | 7 | Medicine | The report **never tells you to stop a medicine** on your own: the first step is always to talk to a pharmacist or doctor |
@@ -103,6 +103,7 @@ recallwatch  ──►  Python (main.cmd_run), inside a run lock:
 - Verdicts: ✅ `confirmed` (model/UPC/lot found, or the whole line is recalled), 🟠 `likely` (same product, details fit, no code to confirm; vehicles with matching make/model/year), 🔍 `check_label` (limited to codes, sizes or dates on your label; sold only elsewhere; or unsure). A non-match isn't listed.
 - **Evidence:** every match quotes the recall word for word (checked in code against the recall's fields).
 - **Near misses** (`ruled_out`, up to 60) are shown collapsed in the report so a wrong "not mine" can be spotted.
+- **Exact-code tripwire (code):** after the matcher saves, `match.code_hit` checks every pair it was asked to compare for your item's exact UPC, model or lot in the recall's affected products. A hit the matcher didn't list is added as `confirmed`, quoting the code as the recall prints it. It only adds matches (review H2) and can be turned off.
 - **Watched categories:** tags urgent/high recalls that belong to one of your free-text `watch_categories` (up to 60); code turns them into "worth knowing" candidates.
 
 ### 3.2 risk-analyst
@@ -227,6 +228,7 @@ ReceiptStage  # is_receipt, purchase_date, store, items[{category, brand, produc
 |---|---|---|
 | 1. Parsing | Code | Every recall kept; a page that fails is "details unavailable", never dropped; >20% failures = failed download |
 | 2. Matcher output | Code | Real item and recall ids, no duplicates, quote word for word in the recall, watched categories real |
+| 2b. Exact-code tripwire | Code | An exact UPC/model/lot hit the matcher didn't list is added as a match |
 | 3. Severity floor | Code | Risk entries and worth-knowing picks can't go below the floor |
 | 4. Coverage | Code | Every match in exactly one risk entry; one report entry per risk entry; stale stages detected (`validate_stage`) |
 | 5. Fact check | Code | Phones, links, amounts and numbers must come from the recall or the item; URL allowlist |
@@ -313,13 +315,14 @@ A run folder holds `meta.json` (counts, sources, costs), `recalls.json`, `catalo
 
 ---
 
-## 11. Evaluation (later)
+## 11. Evaluation
 
-Offline tests (no Claude usage) cover the parsers on saved real pages, every code rule, the run flow with fake agents, and the receipt pipeline on real screenshots. A live receipt-reader test is opt-in (`RECALLWATCH_LIVE=1`). Still to build:
+Offline tests (no Claude usage) cover the parsers on saved real pages, every code rule, the run flow with fake agents, and the receipt pipeline on real screenshots. Two live, opt-in evals use Claude:
 
-- **Matching set:** ~40 items × ~200 real past recalls with ~30 labeled true matches (same brand/different product, model ranges, UPC + best-before food recalls, one-province recalls, car seats, vehicle years, updated recalls). Target: **100% surfaced** as `confirmed`, `likely` or `check_label`; precision ≥ 80%. Also Sonnet vs. Haiku.
-- **A deterministic tripwire** for exact UPC/model hits the matcher missed (review H2), since a missed recall version is never sent again.
-- **Severity** agreement with hand labels; **injection** tests (planted instructions in recall text); **source failure** simulations.
+- **Matching eval** (`evals/run_matching_eval.py`, details in [`evals/README.md`](../evals/README.md)): 46 labelled items (34 must-match pairs, 12 hard negatives, a planted prompt injection) against all 435 real recalls of one 90-day window, through the production catalog, prompt and `claude -p` command. On 2026-12-03 **Sonnet found 34/34 with 100% precision on both runs** and resisted the injection. **Haiku found 33/34**: it missed both times the one product listed past the catalog's 15-row cut-off, and it marked most matches "check your label". So Sonnet stays the matcher.
+- **Receipt-reader test** (`tests/test_live_receipts.py`, `RECALLWATCH_LIVE=1`): the real screenshots vs. `expected.json`.
+
+Still to add: a second labeller and more households; severity agreement with hand labels; source-failure simulations; a director eval.
 
 ---
 
@@ -333,7 +336,7 @@ No per-token bill. A week with no new recall versions and no new items **doesn't
 
 | Risk | Mitigation |
 |---|---|
-| A real recall is missed | Matcher told misses are worse than false alarms; `check_label` for unsure cases; near misses shown; eval and tripwire still to do (H2) |
+| A real recall is missed | Matcher told misses are worse than false alarms; `check_label` for unsure cases; near misses shown; exact-code tripwire; recall measured by the matching eval (§11) |
 | Too many false alarms | Word-for-word evidence; confidence labels; precision to be measured |
 | Severity understated | Code floors from official classes and specific hazards; agents can only raise |
 | Wrong phone number, link or code | Fact check against the recall; URL allowlist |

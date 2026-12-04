@@ -1,15 +1,15 @@
 # Recall Watchdog: code review, 2026-12-03
 
-Scope: all of `src/recallwatch/`, `.claude/agents/*.md`, `.claude/settings.json`, `prompts/`, `templates/`, `config/` and `tests/`. This review was written from the code alone, without reading the earlier `docs/CODE_REVIEW.md`.
+Scope: all of `src/recallwatch/`, `.claude/agents/*.md`, `.claude/settings.json`, `prompts/`, `templates/`, `config/` and `tests/`. This review was written from the code alone, without reading the earlier [first code review](1-first-code-review.md).
 
-> **Status update (later on 2026-12-03).** This review is kept as written. Since then, the adversarial review (`ADVERSARIAL_REVIEW.md`, "Status") changed the code. Where this file names `pairs.json`, `seen.json`, `open_matches.json`, `metrics.json`, `sources/tc.py`, `_dedupe_tc`, the `open`/`receipts`/`clean` commands or a 7-day overlap, those no longer exist. Status of each finding:
+> **Status update (later on 2026-12-03).** This review is kept as written. Since then, the adversarial review ([the adversarial review](3-adversarial-review.md), "Status") changed the code. Where this file names `pairs.json`, `seen.json`, `open_matches.json`, `metrics.json`, `sources/tc.py`, `_dedupe_tc`, the `open`/`receipts`/`clean` commands or a 7-day overlap, those no longer exist. Status of each finding:
 >
 > | Status | IDs |
 > |---|---|
 > | **Fixed** | H1; M3 (consumer floors narrowed, page boilerplate no longer searched); M6; M9; L2 (`--since` records nothing); L3 (`dismiss` takes the run lock); L4 / U7 (`fcntl.flock`); L5 (image hashes cached); L6 (index fetched once); L7 (report context built once); L14 (argparse validates `--since`); L16 (pipe-list comma split); U1 (only the `SubagentStop` hook remains, kept as an example); U4 (imports moved; `record_open` is gone); U5 (replaced by a simpler "append at the end, else print the YAML"); U8 (old state files are migrated, then renamed `*.bak`) |
-> | **Partly fixed** | M1 (worth-knowing notes are now marked shown only from the saved report, but on a failed write-up they're still not shown again); M5 (the source test no longer reaches the network, but `CACHE_DIR`/`RUNS_DIR`/`OUTPUT_DIR` still aren't isolated by the autouse fixture) |
+> | **Partly fixed** | H2 (an exact-code tripwire and a live matching eval, T2, were added; a miss with no code to match is still permanent); M1 (worth-knowing notes are now marked shown only from the saved report, but on a failed write-up they're still not shown again); M5 (the source test no longer reaches the network, but `CACHE_DIR`/`RUNS_DIR`/`OUTPUT_DIR` still aren't isolated by the autouse fixture) |
 > | **No longer applies** | L1 (comments rewritten), L8 (`metrics.json` merged into `meta.json`); "Looked at and kept": `_dedupe_tc` (the CSV source was removed) and `mcp_server._cache` (now a plain load-once) |
-> | **Still open** (marked `REVIEW(<id>)` in the code) | H2, M2, M4, M7, M8, M10, L9, L10, L11, L12, L13, L15, L17, U6, T13; the D1–D3 director notes; tests T2–T9, T11–T20 not yet written (T19 no longer applies) |
+> | **Still open** (marked `REVIEW(<id>)` in the code) | M2, M4, M7, M8, M10, L9, L10, L11, L12, L13, L15, L17, U6, T13; the D1–D3 director notes; tests T3–T9, T11–T20 not yet written (T2 done as `evals/run_matching_eval.py`; T19 no longer applies) |
 
 **Decisions from the clarifying questions**
 - Comments: keep the existing `# WHAT / # WHY` style. Fix the comments that are wrong, and fill the gaps.
