@@ -1,8 +1,8 @@
-"""CLI: `recallwatch [run] [--since YYYY-MM-DD] [--dry-run] [--no-open] [--no-receipts]`, `recallwatch add`,
+"""CLI: `recallwatch [run] [--since YYYY-MM-DD] [--dry-run] [--no-receipts]`, `recallwatch add`,
 `recallwatch list`, `recallwatch promote ITEM_ID`, `recallwatch dismiss RECALL_ID [ITEM_ID]`.
 
 The `recallwatch` entry point (pyproject [project.scripts] -> main) and the run orchestrator: receipts ->
-watchlist -> prepare (code) -> recall-matcher -> recall-director -> report, state and notification.
+watchlist -> prepare (code) -> recall-matcher -> recall-director -> report and state.
 Every other command is plain code with no agents.
 """
 
@@ -14,7 +14,7 @@ import shutil
 import sys
 from datetime import date, datetime, timedelta
 
-from . import config, notify, pipeline, receipts, render, run, stages, state, watchlist
+from . import config, pipeline, receipts, render, run, stages, state, watchlist
 
 
 # WHAT: Pick the start of the download window: --since if given; otherwise the first-run window (90 days),
@@ -35,7 +35,7 @@ def _since(args, today: date) -> date:
 # WHAT: The main run: read new receipts -> load + merge the watchlist -> download and build the catalog
 #       (code) -> ONE matching call (recall-matcher, skipped when nothing is new) -> finish_matching (adds
 #       earlier matches still waiting for a write-up) -> director call for severity and action steps (only
-#       if there is something to write up) -> _finish (report, state, notification).
+#       if there is something to write up) -> _finish (report, state, summary line).
 # WHY:  Orchestrates the "code does facts, agents do judgment" pipeline, and protects its safety
 #       properties: no Claude usage when there is nothing new; nothing is recorded if matching failed, so
 #       it is redone next time; a failed download or write-up keeps what was checked and redoes only the
@@ -166,10 +166,11 @@ def _add_cost(total: dict, result: dict) -> None:
 
 
 # WHAT: The end of every run, successful or not: snapshot still-open matches, write the report
-#       (output/<run stamp>.md plus output/latest.md), record state if matching finished (ok), notify, then
+#       (output/<run stamp>.md plus output/latest.md), record state if matching finished (ok), print a
+#       one-line summary, then
 #       prune old run folders. Costs go into meta.json (review O3: no separate metrics file). Returns the exit
 #       code (0 only when matching and the write-up both finished).
-# WHY:  The user always gets a report and a notification, even when an agent step failed. A failed run
+# WHY:  The user always gets a report, even when an agent step failed. A failed run
 #       says so instead of looking like "no recalls". State is saved whenever matching finished, even if a
 #       source or the write-up failed (reviews B1, I2): checked recalls stay checked, unwritten matches are
 #       kept as pending, and only a failed source's window waits. One file per run means a second run on
@@ -186,7 +187,7 @@ def _finish(args, run_dir, meta: dict, wl, cost: dict, ok: bool, written: bool =
     }
     (run_dir / "meta.json").write_text(json.dumps(meta, indent=1))
     pipeline.snapshot_open(run_dir)
-    ctx = render.build_context(run_dir)  # built once: report, notification and stored headlines
+    ctx = render.build_context(run_dir)  # built once: report, summary line and stored headlines
     report_text = render.render(run_dir, ctx)
     config.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     out = config.OUTPUT_DIR / f"{run_dir.name}.md"
@@ -201,10 +202,7 @@ def _finish(args, run_dir, meta: dict, wl, cost: dict, ok: bool, written: bool =
         if not all(meta["sources_ok"].values()):
             print("Some recalls couldn't be downloaded: they will be downloaded and checked again next run.")
 
-    message, urgent = render.headline(run_dir, ctx)
-    print(f"{message}\nReport: {out}")
-    if not args.no_open:
-        notify.notify(message, out, urgent)
+    print(f"{render.headline(run_dir, ctx)}\nReport: {out}")
     try:
         days = config.settings().get("runs", {}).get("keep_days", 90)
         pipeline.clean(days, today=date.fromisoformat(meta["today"]), keep=run_dir.name)
@@ -230,7 +228,6 @@ def main(argv: list[str] | None = None) -> int:
             help="debug: start date YYYY-MM-DD (default: 90 days); records nothing as checked",
         )
         p.add_argument("--dry-run", action="store_true", help="download and build the recall list only; no agents")
-        p.add_argument("--no-open", action="store_true", help="don't send a notification")
         p.add_argument("--no-receipts", action="store_true", help="ignore the receipts folder this run")
     sub.add_parser("add", help="add an item to config/watchlist.yaml")
     sub.add_parser("list", help="show the watchlist and the items found in receipts")

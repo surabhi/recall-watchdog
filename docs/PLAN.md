@@ -22,7 +22,7 @@ You keep a **watchlist of things your household owns**: car seats, cribs, stroll
 1. **Code downloads every Canadian recall** in the window from the government's open data.
 2. **One agent matches recalls against your items**, quoting the recall for every match; code checks every quote.
 3. **Agents rate how urgent each match is** ("stop using now", "do not eat", "fix when convenient") and **write plain-English action steps**: what's wrong, how to check your label, the remedy, who to contact.
-4. Code produces a **Markdown report** and a **notification**. Urgent matches get a sound; "no new recalls matched your 38 items" gets a quiet one.
+4. Code produces a **Markdown report** and prints a one-line summary ("🔴 Urgent recall: <item>" or "No new recalls matched your 38 items") with the report's path.
 
 | Scope | Value |
 |---|---|
@@ -32,7 +32,6 @@ You keep a **watchlist of things your household owns**: car seats, cribs, stroll
 | Trigger | On demand: `recallwatch` (suggested once a week), which starts **`claude -p`** only when there is something to check |
 | Billing | **Your Claude Code subscription.** No Claude API key (`ANTHROPIC_API_KEY` is removed from the environment). All data is free open government data with no key |
 | Your data | `config/watchlist.yaml` and `receipts/`, both **gitignored**. Recalls are downloaded in bulk, so the government never sees what you own |
-| Notification | `terminal-notifier` if installed (click opens the report), otherwise a plain macOS notification |
 
 ### Decisions log
 
@@ -74,7 +73,7 @@ recallwatch  ──►  Python (main.cmd_run), inside a run lock:
         │      validate_stage ✔ (retry once)
         └─ action-writer → save_stage("report")  fact-checked action steps
                validate_stage ✔ (retry once)
-  5. render (code): report.md.j2 → output/ → data/state.json → notify → prune old runs
+  5. render (code): report.md.j2 → output/ → data/state.json → summary line → prune old runs
 ```
 
 ### Design principles
@@ -261,14 +260,14 @@ _This is a helper, not an official notice. …_
 
 - Cards are sorted by severity; "📍 sold outside your province" and "🔄 Updated recall" flags are added by code.
 - **No new matches:** "✅ No new recalls matched your N items", with how many recalls were checked.
-- **Notification:** urgent → sound + "🔴 Urgent recall: <item>"; otherwise a quiet summary.
+- **Summary line** (printed in the terminal): urgent → "🔴 Urgent recall: <item>"; otherwise a short count.
 
 ---
 
 ## 9. Runner and code layout
 
 ```
-main.py         CLI: run (default) [--since D (debug, records nothing)] [--dry-run] [--no-open] [--no-receipts]
+main.py         CLI: run (default) [--since D (debug, records nothing)] [--dry-run] [--no-receipts]
                 | add | list | promote ITEM_ID | dismiss RECALL_ID [ITEM_ID]; the run orchestrator
 pipeline.py     prepare, select_to_match, finish_matching, record, snapshot_open, clean (code steps)
 run.py          builds and launches the three claude -p sessions; stream-json logs (redacted), timeout
@@ -277,7 +276,7 @@ mcp_server.py   the MCP tools (§4); stages.py: what agents read and the checks 
 sources/hc.py   index + detail-page parser (all agencies) with caches
 severity.py     floors · facts.py fact checks and medicine rule · match.py province flag, worth-knowing picks
 watchlist.py    load/validate/add/list · receipts.py receipt folders, staging, storage, expiry
-render.py       report context, Markdown, notification text · notify.py macOS notification
+render.py       report context, Markdown, one-line summary
 state.py        data/state.json, migration, run lock · trace_hook.py SubagentStop hook → trace.jsonl
 schemas.py      contracts (§6) · config.py paths (RECALLWATCH_HOME moves data/runs/output) and settings
 ```

@@ -1,4 +1,4 @@
-"""Render the Markdown report and the notification headline (code, not an agent).
+"""Render the Markdown report and the one-line run summary (code, not an agent).
 
 build_context joins every file in one run folder (meta, recalls, matches, risk, report, open_matches)
 into template data; render fills templates/report.md.j2. Any match without agent text gets
@@ -184,24 +184,24 @@ def render(run_dir: Path, ctx: dict | None = None) -> str:
     return re.sub(r"\n{3,}", "\n\n", text)
 
 
-# WHAT: Notification text, and whether it's urgent: urgent match > any match > matching failed > source
-#       failure > still-open matches > all clear.
-# WHY:  The urgent case plays a sound; a failed run or source must never be announced as "no recalls".
-#       Order matters: a real match is still announced even if a source failed.
-# WHO CALLS: main._finish (printed, and passed to notify.notify).
-def headline(run_dir: Path, ctx: dict | None = None) -> tuple[str, bool]:
-    """Notification text and whether it's urgent."""
+# WHAT: The one-line summary printed at the end of a run: urgent match > any match > matching failed >
+#       source failure > still-open matches > all clear.
+# WHY:  A failed run or source must never be announced as "no recalls". Order matters: a real match is
+#       still announced even if a source failed.
+# WHO CALLS: main._finish (printed with the report path).
+def headline(run_dir: Path, ctx: dict | None = None) -> str:
+    """One-line summary of the run."""
     ctx = ctx or build_context(run_dir)
     meta = ctx["meta"]
     urgent = [e for e in ctx["entries"] if e["severity"] == "urgent"]
     if urgent:
-        return f"🔴 Urgent recall: {urgent[0]['item_label']}", True
+        return f"🔴 Urgent recall: {urgent[0]['item_label']}"
     if ctx["entries"]:
-        return f"{len(ctx['entries'])} new recall match(es) for your items", False
+        return f"{len(ctx['entries'])} new recall match(es) for your items"
     if meta.get("matching_failed"):
-        return "⚠️ The recall check couldn't finish — see the report", False
+        return "⚠️ The recall check couldn't finish — see the report"
     if not all(meta["sources_ok"].values()):
-        return "Some recall sources couldn't be checked — see the report", False
+        return "Some recall sources couldn't be checked — see the report"
     if ctx["still_open"]:
-        return f"No new recalls · {len(ctx['still_open'])} still open from earlier", False
-    return f"No new recalls matched your {meta['items_checked']} items", False
+        return f"No new recalls · {len(ctx['still_open'])} still open from earlier"
+    return f"No new recalls matched your {meta['items_checked']} items"

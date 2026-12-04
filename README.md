@@ -20,35 +20,36 @@ Built on headless Claude Code (`claude -p`) with custom subagents, a local MCP s
 ## How it works
 
 ```mermaid
+%%{init: {"themeVariables": {"fontSize": "13px"}, "flowchart": {"padding": 16, "nodeSpacing": 40, "rankSpacing": 45, "wrappingWidth": 220}}}%%
 flowchart TD
-    A[recallwatch] --> R{new receipt<br/>screenshots?}
-    R -- yes --> RR[receipt-reader agent<br/>products only, no personal data]
+    A([recallwatch]) --> R{"New receipt<br/>screenshots?"}
+    R -- yes --> RR["receipt-reader agent<br/>reads product names only"]
     R -- no --> W
-    RR --> W[watchlist + receipt items]
-    W --> P["prepare (code)<br/>download 435 recalls · parse pages · severity floors<br/>select only new or updated recall versions"]
-    P --> Q{anything new?}
+    RR --> W["Watchlist +<br/>receipt items"]
+    W --> P["Prepare (code)<br/>download recalls<br/>set minimum severity<br/>keep only new ones"]
+    P --> Q{"Anything<br/>new?"}
     Q -- no --> REP
-    Q -- yes --> M["recall-matcher agent (one call)<br/>matches + word-for-word quotes, near misses"]
-    M --> V["code checks: ids real, quotes verbatim<br/>+ exact-code tripwire · province flags"]
-    V --> D{anything to write up?}
+    Q -- yes --> M["recall-matcher agent<br/>finds matches,<br/>quotes the recall"]
+    M --> V["Checks (code)<br/>ids real, quotes exact,<br/>exact-code backup"]
+    V --> D{"Any<br/>matches?"}
     D -- no --> REP
     D -- yes --> DIR["recall-director agent"]
-    DIR --> RA["risk-analyst: severity ≥ code floor"]
-    RA --> AW["action-writer: steps, fact-checked in code"]
-    AW --> REP["render report (code) · save state · notify"]
+    DIR --> RA["risk-analyst agent<br/>how urgent?"]
+    RA --> AW["action-writer agent<br/>what to do<br/>(fact-checked)"]
+    AW --> REP["Report (code)<br/>save state"]
 ```
 
 Three `claude -p` sessions at most per run, each with its own least-privilege tool list. Agents never touch the network, shell or file system (the receipt-reader may only `Read` this run's staged images). They read a frozen run folder through MCP tools and save through `save_stage`, which validates the output and returns field-level errors for the agent to fix.
 
 ## Design decisions and trade-offs
 
-- **One matching call instead of a pipeline of judges.** v1 used a fuzzy code prefilter feeding four parallel judges (one per agency). The prefilter's recall was the ceiling of the whole system, and it needed brand-alias tables. It was replaced by one Sonnet call that sees a compact line per recall (~500 characters, about 245k characters for a full 90 days) and must quote its evidence. The eval measures it directly.
-- **Validate, don't trust.** Pydantic schemas plus cross-record rules in code (`stages.py`): every match names a real item and recall and quotes it verbatim; every match lands in exactly one risk entry; severity is never below the floor set from official classes (CFIA Class 1, Health Canada Type I, child seats…); every phone number, link, dollar amount and 3+ digit number in the advice must appear in the recall. Errors go back to the agent, which fixes and re-saves.
-- **Fail loud, never "no recalls".** A failed download, matching call or write-up is shown at the top of the report. A match the agents couldn't write up is still shown, built by code from the recall's own text. What was checked is kept, so a failure redoes only what's missing.
-- **Cheap by construction.** Recall versions already checked are never sent again, so most weeks cost a few thousand tokens and quiet weeks cost nothing. A product first seen on a receipt is checked only against recalls from 30 days before purchase. The index is fetched with a conditional GET; pages are cached.
-- **A narrow code backstop.** If the model misses a recall that prints your item's exact UPC, model or lot number, an exact-code tripwire adds it. It can only add matches, never remove them.
-- **The LLM director is a deliberate learning choice.** Plain Python could sequence the risk-analyst and action-writer; the director exists to practise multi-agent orchestration (start, validate, retry once). It only sees counts, never recall text.
-- **Untrusted input everywhere.** Recall text and receipt images are treated as data: no dangerous tools are reachable, every output is schema-checked, and the eval plants an injection to test this.
+- **One AI call does the matching.** The first version used a keyword filter to shortlist recalls, then four AI "judges" (one per government agency) to decide. But anything the keyword filter missed was lost for good, and it needed hand-made lists of brand names. Now a single AI call reads a short summary of every recall and decides which ones match your things. It must quote the recall text as proof, and the [eval](evals/README.md) tests how often it gets this right.
+- **Check the AI's work, don't trust it.** Code checks every answer before you see it: the item and recall must exist, quotes must be copied word for word, and every phone number, link or amount in the advice must appear in the recall itself. The AI also can't rate a recall as less serious than the government did. If a check fails, the AI is told what's wrong and tries again.
+- **Never silently say "no recalls".** If a download or an AI step fails, the report says so at the top. If a match was found but couldn't be written up, it's still shown, using the recall's own text. The next run redoes only what failed.
+- **Cheap to run.** Recalls already checked aren't checked again, so most weeks cost very little and a week with nothing new costs nothing.
+- **A simple backup for misses.** If a recall lists your item's exact barcode, model or lot number and the AI missed it, code adds the match anyway. This backup can only add matches, never remove them.
+- **An AI "director" coordinates the write-up.** A few lines of ordinary code could do this job. The director is there on purpose, as practice in coordinating several AI agents.
+- **Recalls and receipts are treated as untrusted.** A recall page or receipt could contain text meant to trick the AI. The agents have no access to the internet, files or commands, every answer is checked, and the eval includes a planted trick to test this.
 
 The project went through three recorded design reviews on the day it was built. They're kept with status notes, [here](docs/README.md#design-reviews).
 
@@ -76,10 +77,10 @@ cp config/watchlist.example.yaml config/watchlist.yaml     # then edit it, or: .
 .venv/bin/recallwatch list         # your watchlist and the items found in receipts
 .venv/bin/recallwatch dismiss HC-83033 [item-1a2b3c4d]    # dealt with it: stop showing it under "Still open"
 make check                         # lint (ruff), types (mypy), offline tests: the same checks CI runs
-make eval MODEL=haiku RUNS=2       # live matching eval (uses Claude); `make help` lists every target
+make eval                          # live matching eval with Sonnet (uses Claude); `make help` lists every target
 ```
 
-The report goes to `output/<run time>.md` and `output/latest.md`, with a macOS notification (a sound if something urgent matched). A match stays under **📌 Still open** on later reports until you dismiss it, and comes back if the recall is updated.
+The report goes to `output/<run time>.md` and `output/latest.md`, and the terminal prints a one-line summary (e.g. "🔴 Urgent recall: <item>"). A match stays under **📌 Still open** on later reports until you dismiss it, and comes back if the recall is updated.
 
 ### The watchlist
 
@@ -121,7 +122,7 @@ docs/                design, use cases, sequence diagrams, design reviews, a sam
 ## Limitations
 
 - The matcher's judgement is the core risk: a recall it misses (with no exact code to catch it) isn't re-checked. The eval measures this, but on one household and one 90-day window.
-- macOS only for notifications (the rest is portable Python); English feeds only; Canada only.
+- English feeds only; Canada only.
 - Smaller open review findings are still marked `REVIEW(<id>)` in the code (e.g. receipt items in most categories never expire; the catalog size cap assumes ~4 characters per token).
 
 ## License

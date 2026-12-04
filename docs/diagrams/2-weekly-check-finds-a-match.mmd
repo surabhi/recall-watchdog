@@ -6,7 +6,7 @@ sequenceDiagram
     participant Dir as recall-director
     participant Risk as risk-analyst
     participant Writer as action-writer
-    participant Mac as Report + notification
+    participant Rep as Report
 
     You->>RW: recallwatch
     RW->>RW: download, severity floors, compact list of new recalls
@@ -24,6 +24,6 @@ sequenceDiagram
     RW-->>Writer: ok, or errors to fix
     Dir-->>RW: both stages saved
     RW->>RW: record the match as reported and still open
-    RW->>Mac: card per match, sorted by severity, official link
-    Mac-->>You: notification (sound if urgent)
+    RW->>Rep: card per match, sorted by severity, official link
+    Rep-->>You: output/latest.md + one-line summary
     Note over RW,Writer: if the write-up fails: code-written cards now,<br/>and only the write-up is redone next run
