@@ -4,6 +4,7 @@ cache, atomic state and the run lock, agent tool lists and models, and `clean`."
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 from datetime import date
@@ -269,3 +270,28 @@ def test_agents_load_only_project_settings():
     for agent in ("recall-matcher", "recall-director", "receipt-reader"):
         cmd = run.build_command("hi", Path("mcp.json"), agent=agent)
         assert cmd[cmd.index("--setting-sources") + 1] == "project"
+
+
+# ---------- nothing personal can be committed ----------
+
+PERSONAL = [
+    "config/watchlist.yaml",
+    "receipts/2026-11-20/IMG_0001.PNG",
+    "data/state.json",
+    "data/receipt_items.json",
+    "runs/2026-12-03_120000/stream.jsonl",
+    "output/latest.md",
+    ".env",
+    ".claude/settings.local.json",
+]
+SHARED = ["config/watchlist.example.yaml", "tests/fixtures/receipts/2026-11-22/1.png", ".claude/settings.json"]
+
+
+def test_personal_files_are_git_ignored_and_shared_ones_are_not():
+    # A broken .gitignore (e.g. a comment on the same line as a pattern) would let household data be committed.
+    if not (ROOT / ".git").exists() or shutil.which("git") is None:
+        pytest.skip("not a git checkout")
+    ignored = subprocess.run(
+        ["git", "check-ignore", "--no-index", *PERSONAL, *SHARED], cwd=ROOT, capture_output=True, text=True
+    ).stdout.split()
+    assert sorted(ignored) == sorted(PERSONAL)

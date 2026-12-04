@@ -1,16 +1,38 @@
-# your household data — never commit
+# ---- personal data: never commit ----
+# your household's items
 config/watchlist.yaml
-# generated
-data/
-runs/
-output/
-# python
-.venv/
-__pycache__/
-*.pyc
-.pytest_cache/
-.env
-# receipt screenshots — personal, never commit
+# your receipt screenshots (test fixtures live in tests/fixtures/receipts/)
 /receipts/
+# state, receipt items, download cache
+data/
+# per-run folders (agent logs, recall snapshots)
+runs/
+# your reports
+output/
+# secrets and personal settings
+.env
+.env.*
+.claude/settings.local.json
+*.bak
+
+# ---- generated ----
 # eval scratch run folders
 evals/.work/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.log
+
+# ---- local environment ----
+.venv/
+venv/
+.DS_Store
+.idea/
+.vscode/
