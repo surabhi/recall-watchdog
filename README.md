@@ -1,5 +1,7 @@
 # Recall Watchdog 🇨🇦
 
+[![CI](https://github.com/surabhi/recall-watchdog/actions/workflows/ci.yml/badge.svg)](https://github.com/surabhi/recall-watchdog/actions/workflows/ci.yml)
+
 **A multi-agent system that checks every Canadian product, food, drug and vehicle recall against the things your household owns, and tells you in plain English what to do.**
 
 Built on headless Claude Code (`claude -p`) with custom subagents, a local MCP server and Pydantic-typed hand-offs. Code handles the facts (downloads, ids, severity floors, fact checks); agents handle the judgement (does this recall affect *your* item, how urgent is it, what should you do), and every agent output is validated in code before anyone sees it.

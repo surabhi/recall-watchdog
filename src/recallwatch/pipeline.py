@@ -373,13 +373,16 @@ def snapshot_open(run_dir: Path) -> list[dict]:
 # WHY:  Runs automatically at the end of every run (review I7), so run folders and cached pages don't grow
 #       forever. Anything still needed is downloaded again; old runs only matter for debugging. Run age comes
 #       from the folder name (not mtime), so copying the repo doesn't make old runs look new. Staged receipt
-#       copies are purchase history and are never needed after a run (review B6).
-# WHO CALLS: main._finish, with [runs] keep_days from pipeline.toml.
-def clean(days: int, today: date | None = None) -> tuple[int, int]:
+#       copies are purchase history and are never needed after a run (review B6). The run that is finishing
+#       (`keep`) is never deleted, whatever its name or the clock says.
+# WHO CALLS: main._finish, with [runs] keep_days from pipeline.toml, the run's date and its folder name.
+def clean(days: int, today: date | None = None, keep: str | None = None) -> tuple[int, int]:
     cutoff = (today or date.today()).toordinal() - days
     runs = 0
     for d in config.RUNS_DIR.glob("*") if config.RUNS_DIR.exists() else []:
         m = re.match(r"(\d{4}-\d{2}-\d{2})", d.name)
+        if d.name == keep:
+            continue
         if d.is_dir() and m and date.fromisoformat(m.group(1)).toordinal() < cutoff:
             shutil.rmtree(d)
             runs += 1

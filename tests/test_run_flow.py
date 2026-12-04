@@ -6,7 +6,7 @@ notification, matches that stay visible until dismissed, and failures that never
 import argparse
 import itertools
 import json
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -72,6 +72,9 @@ def harness(tmp_path, monkeypatch):
     monkeypatch.setattr(watchlist, "watchlist_path", lambda: (tmp_path / "wl.yaml", True))
     monkeypatch.setattr(watchlist, "load", lambda path=None: wl.model_copy(deep=True))
     ticks = itertools.count()
+    # A fixed "today" for the whole run, so date-based logic (pruning, windows, receipt expiry) gives the same
+    # result whenever the tests run.
+    monkeypatch.setattr(main, "date", type("FakeDate", (date,), {"today": classmethod(lambda cls: date(2026, 12, 3))}))
     monkeypatch.setattr(
         main, "datetime", type("FakeNow", (), {"now": staticmethod(lambda: datetime(2026, 12, 3, 9, 0, next(ticks)))})
     )  # a distinct run folder per run

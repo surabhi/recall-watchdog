@@ -206,7 +206,8 @@ def _finish(args, run_dir, meta: dict, wl, cost: dict, ok: bool, written: bool =
     if not args.no_open:
         notify.notify(message, out, urgent)
     try:
-        pipeline.clean(config.settings().get("runs", {}).get("keep_days", 90))
+        days = config.settings().get("runs", {}).get("keep_days", 90)
+        pipeline.clean(days, today=date.fromisoformat(meta["today"]), keep=run_dir.name)
     except OSError as exc:  # pruning is housekeeping; it must never fail a run
         print(f"Couldn't delete old run folders: {exc}", file=sys.stderr)
     return 0 if ok and written else 1
