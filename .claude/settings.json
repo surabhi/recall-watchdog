@@ -1,11 +1,5 @@
 {
   "hooks": {
-    "PreToolUse": [
-      { "matcher": "*", "hooks": [ { "type": "command", "command": "[ -z \"$RECALLWATCH_RUN_DIR\" ] || \"$CLAUDE_PROJECT_DIR\"/.venv/bin/python -m recallwatch.trace_hook" } ] }
-    ],
-    "PostToolUse": [
-      { "matcher": "*", "hooks": [ { "type": "command", "command": "[ -z \"$RECALLWATCH_RUN_DIR\" ] || \"$CLAUDE_PROJECT_DIR\"/.venv/bin/python -m recallwatch.trace_hook" } ] }
-    ],
     "SubagentStop": [
       { "hooks": [ { "type": "command", "command": "[ -z \"$RECALLWATCH_RUN_DIR\" ] || \"$CLAUDE_PROJECT_DIR\"/.venv/bin/python -m recallwatch.trace_hook" } ] }
     ]

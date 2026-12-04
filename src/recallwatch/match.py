@@ -13,7 +13,7 @@ from .schemas import PROVINCES, Recall
 
 
 # WHAT: True when a food recall names provinces and the household's province isn't one of them (and
-#       distribution isn't national).
+#       distribution isn't national, online or "possibly other provinces").
 # WHY:  Products travel, so this never drops a match; the report shows a "sold outside your province"
 #       note. It's a fact about the recall, so code computes it instead of trusting the agent.
 #       Only food (CFIA) recalls list distribution provinces; other groups always return False.
@@ -23,7 +23,8 @@ from .schemas import PROVINCES, Recall
 def outside_province(r: Recall, province_code: str) -> bool:
     if r.group != "food" or not r.provinces or not province_code:
         return False
-    if any("national" in p.lower() for p in r.provinces):
+    # National, online-only and "possibly other provinces" distribution can reach any household (review B3).
+    if any(w in p.lower() for p in r.provinces for w in ("national", "online", "possibly")):
         return False
     name = PROVINCES.get(province_code.upper(), province_code)
     return name not in r.provinces

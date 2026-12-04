@@ -20,3 +20,8 @@ folder = "receipts"          # drop receipt screenshots here (absolute paths wor
 keep_days_food = 183         # food items are checked for ~6 months after purchase
 keep_days_health = 730       # medicines, natural health products, medical devices: ~2 years
                              # everything else (household, baby products, appliances…) is checked indefinitely
+lookback_days = 30           # a product bought for the first time is checked against recalls from
+                             # 30 days before its purchase date (watchlist items: the full 90 days)
+
+[runs]
+keep_days = 90               # run folders and cached recall pages older than this are deleted after each run

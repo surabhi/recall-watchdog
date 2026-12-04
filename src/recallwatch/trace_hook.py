@@ -1,6 +1,6 @@
-"""Claude Code hook: append each tool call and subagent stop to runs/<run>/trace.jsonl.
+"""Claude Code hook: append each subagent stop to runs/<run>/trace.jsonl (a small example of hooks).
 
-Wired up in .claude/settings.json (PreToolUse, PostToolUse, SubagentStop) and run as
+Wired up in .claude/settings.json (SubagentStop only) and run as
 `python -m recallwatch.trace_hook` by Claude Code itself, not by our code. Only active when
 RECALLWATCH_RUN_DIR is set (i.e. during `recallwatch run`), so interactive sessions aren't traced.
 """
@@ -13,17 +13,15 @@ import sys
 import time
 
 
-# WHAT: Registered in .claude/settings.json for PreToolUse, PostToolUse and SubagentStop. Reads the
-#       hook event from stdin and appends a compact record (time, event, tool, agent, truncated input)
-#       to the current run's trace.jsonl.
-# WHY:  Gives an auditable, per-agent timeline of what every agent did (which tools, in what order)
-#       without giving agents any write tool. It is a no-op outside `recallwatch run` (env var unset),
+# WHAT: Registered in .claude/settings.json for SubagentStop. Reads the hook event from stdin and appends
+#       a compact record (time, event, tool, agent, truncated input) to the current run's trace.jsonl.
+# WHY:  A per-run timeline of when each subagent finished, kept as a working example of Claude Code hooks.
+#       Every tool call is already in the saved stream-json log, so the Pre/PostToolUse hooks (two Python
+#       start-ups per tool call) were removed (review I5). It is a no-op outside `recallwatch run` (env var unset),
 #       so interactive Claude Code sessions in this repo aren't traced (settings.json doesn't even start
 #       Python then). Inputs are cut to 200 chars to keep the trace small; receipt payloads aren't logged.
 # WHO CALLS: Claude Code's hook runner (inside every `claude -p` the CLI starts), via the commands in
 #       .claude/settings.json; never called from Python code.
-# REVIEW(U1): the saved stream-json logs already record every tool call with its subagent
-#       (parent_tool_use_id). Keep this only as a hooks example; otherwise remove it and its settings.
 def main() -> None:
     run_dir = os.environ.get("RECALLWATCH_RUN_DIR")
     try:

@@ -114,25 +114,50 @@ def test_full_tc_file_is_downloaded_once_per_month(tmp_path, monkeypatch):
 
 # ---------- many unreadable detail pages = failed source; summary-only recalls re-checked ----------
 
-# REVIEW(M5): hc.fetch_index isn't faked here, so prepare reads the real cache or downloads the index.
 def test_many_unreadable_pages_mark_the_source_failed(tmp_path, monkeypatch):
-    from recallwatch import pipeline
+    from recallwatch import pipeline, state
     from recallwatch.schemas import Recall, Watchlist
 
-    def fake_hc(client, since, log):
+    def fake_hc(client, since, log, index=None):
         return [Recall(recall_id=f"HC-{n}", publisher="HC", group="consumer", title="t", url="u",
                        last_updated="2026-12-01", details_available=n >= 6) for n in range(10)]
+    monkeypatch.setattr(hc, "fetch_index", lambda client: [])           # no network, no real cache (M5)
     monkeypatch.setattr(hc, "load_recalls", fake_hc)
-    monkeypatch.setattr(tc, "load_recalls", lambda client, since, today, log: [])
+    monkeypatch.setattr(tc, "load_recalls", lambda client, since, today, log, urls: [])
     meta = pipeline.prepare(tmp_path, Watchlist(), date(2026, 11, 1), date(2026, 12, 3), True, log=lambda *_: None)
     assert meta["sources_ok"]["Health Canada / CFIA"] is False and meta["details_unavailable"] == 6
 
-    def few_failures(client, since, log):
+    def few_failures(client, since, log, index=None):
         return [r.model_copy(update={"details_available": r.recall_id != "HC-0"}) for r in fake_hc(client, since, log)]
     monkeypatch.setattr(hc, "load_recalls", few_failures)
     meta = pipeline.prepare(tmp_path, Watchlist(), date(2026, 11, 1), date(2026, 12, 3), True, log=lambda *_: None)
     assert meta["sources_ok"]["Health Canada / CFIA"] is True
     pipeline.record_seen(tmp_path)
-    from recallwatch import state
-    seen = state.load_seen()["recalls"]
-    assert "HC-0" not in seen and "HC-1" in seen          # summary-only recall will be matched again
+    seen = state.load_seen()
+    assert "HC-0" not in seen["recalls"] and "HC-1" in seen["recalls"]   # summary-only recall will be matched again
+    assert seen["summary_tries"] == {"HC-0": 1}
+
+    # Review I3: the run folder keeps only the recalls this run can use (here: the one not yet checked).
+    meta = pipeline.prepare(tmp_path, Watchlist(), date(2026, 11, 1), date(2026, 12, 3), True, log=lambda *_: None)
+    import json
+    assert meta["recall_count"] == 10 and meta["recalls_to_match"] == 1
+    assert [r["recall_id"] for r in json.loads((tmp_path / "recalls.json").read_text())] == ["HC-0"]
+
+
+def test_index_is_only_downloaded_again_when_it_changed(tmp_path, monkeypatch):
+    # Review I4: a conditional GET returns 304 when the agency hasn't published a new index.
+    import httpx
+    from recallwatch import config
+    monkeypatch.setattr(config, "CACHE_DIR", tmp_path)
+    monkeypatch.setitem(config.settings()["fetch"], "index_max_age_hours", 0)
+    seen_headers = []
+
+    def handler(request):
+        seen_headers.append(dict(request.headers))
+        if request.headers.get("if-none-match") == '"v1"':
+            return httpx.Response(304)
+        return httpx.Response(200, json=[{"NID": "1"}], headers={"etag": '"v1"', "last-modified": "Wed, 02 Dec 2026 02:26:57 GMT"})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert hc.fetch_index(client) == [{"NID": "1"}]
+        assert hc.fetch_index(client) == [{"NID": "1"}]          # 304: served from the cache
+    assert "if-none-match" not in seen_headers[0] and seen_headers[1]["if-none-match"] == '"v1"'

@@ -26,6 +26,9 @@ def test_outside_province_flag():
     r = food_recall()  # Ontario, Quebec
     assert match.outside_province(r, "BC") is True
     assert match.outside_province(r, "ON") is False
+    # Review B3: online-only or "possibly other provinces" distribution can reach any household.
+    for where in (["Online"], ["Ontario", "Possibly other provinces and territories"], ["National"]):
+        assert match.outside_province(r.model_copy(update={"provinces": where}), "BC") is False, where
 
 
 # ---------- severity floors ----------
@@ -80,7 +83,7 @@ def test_new_watchlist_items_get_full_window(tmp_path, monkeypatch):
     from datetime import date
     from recallwatch import main, state
     monkeypatch.setattr(state, "STATE", tmp_path / "state.json")
-    state.record_success(date(2026, 12, 3), ["item-a"])
+    state.record_success(date(2026, 12, 3), ["item-a"], {"HC": True, "TC": True})
     args = argparse.Namespace(since=None)
     assert main._since(args, date(2026, 12, 10), ["item-a"]) == date(2026, 11, 26)          # last run − 7 days
     assert main._since(args, date(2026, 12, 10), ["item-a", "item-b"]) == date(2026, 9, 11)  # new item → 90 days
@@ -132,3 +135,21 @@ def test_booster_seats_are_treated_like_car_seats():
     for r in (booster, combined, titled):
         assert r.severity_floor == "urgent", r.recall_id
     assert truck.severity_floor != "urgent"           # a vehicle's own seats aren't a child seat
+
+
+def test_last_success_is_per_source_and_waits_for_a_failed_one(tmp_path, monkeypatch):
+    # Review B1: one failing source must not stop the other from moving forward, and the shared window
+    # must reach back to the source that is furthest behind.
+    from datetime import date
+    from recallwatch import state
+    monkeypatch.setattr(state, "STATE", tmp_path / "state.json")
+    state.record_success(date(2026, 11, 1), ["a"], {"HC": True, "TC": True})
+    state.record_success(date(2026, 12, 1), ["a", "b"], {"HC": True, "TC": False})
+    assert state.last_success() == date(2026, 11, 1)            # TC still at its last good date
+    assert state.known_items() == {"a", "b"}
+    state.record_success(date(2026, 12, 8), [], {"HC": True, "TC": True})
+    assert state.last_success() == date(2026, 12, 8)
+    state.record_success(date(2026, 12, 9), [], {"HC": True, "New source": False})
+    assert state.last_success() is None                         # a source that never succeeded: full window
+    (tmp_path / "state.json").write_text('{"last_success": "2026-10-01", "items": []}')   # old file format
+    assert state.last_success() == date(2026, 10, 1)

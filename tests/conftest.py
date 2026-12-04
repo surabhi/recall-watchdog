@@ -27,6 +27,7 @@ def isolated_state(tmp_path, monkeypatch):
         monkeypatch.setattr(state, name, data / path)
     monkeypatch.setattr(receipts, "INDEX", data / "receipts_index.json")
     monkeypatch.setattr(receipts, "ITEMS", data / "receipt_items.json")
+    monkeypatch.setattr(receipts, "HASHES", data / "receipt_hashes.json")
     return data
 
 

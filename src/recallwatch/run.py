@@ -33,14 +33,14 @@ DENIED = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "Web
 
 # WHAT: Write runs/<run>/mcp.json, which starts this package's MCP server with the run folder in its env.
 # WHY:  A per-run config pins the server to this run's files; sys.executable keeps it in the same venv.
-#       ROOT and DATA_DIR are passed too, so a test's temporary data folder is the one the server uses.
+#       ROOT, HOME and DATA_DIR are passed too, so a test's temporary folders are the ones the server uses.
 # WHO CALLS: run_matcher, run_agents and read_receipts, before each `claude -p`.
 def write_mcp_config(run_dir: Path) -> Path:
     cfg = {"mcpServers": {"recallwatch": {
         "command": sys.executable,
         "args": ["-m", "recallwatch.mcp_server"],
         "env": {"RECALLWATCH_RUN_DIR": str(run_dir.resolve()), "RECALLWATCH_ROOT": str(config.ROOT),
-                "RECALLWATCH_DATA_DIR": str(config.DATA_DIR)},
+                "RECALLWATCH_HOME": str(config.HOME), "RECALLWATCH_DATA_DIR": str(config.DATA_DIR)},
     }}}
     path = run_dir / "mcp.json"
     path.write_text(json.dumps(cfg, indent=1))
@@ -118,8 +118,9 @@ def run_matcher(run_dir: Path, log=print) -> dict:
         raise RuntimeError(f"the recall list is too large for one matching call ({len(text):,} characters); "
                            "use --since with a later date")
     wl = Watchlist.model_validate_json((run_dir / "watchlist.json").read_text())
+    meta = json.loads((run_dir / "meta.json").read_text())
     n = len(text.splitlines()) if text else 0
-    prompt = catalog.build_prompt(wl, text, n)
+    prompt = catalog.build_prompt(wl, text, n, meta.get("new_items"))
     mcp_path = write_mcp_config(run_dir)
     denied = DENIED + ["Agent", "Task"]
     cmd = build_command(None, mcp_path, agent="recall-matcher", allowed=MATCHER_ALLOWED, denied=denied)

@@ -2,8 +2,10 @@
 fact checks and the medicine rule."""
 
 import json
+from datetime import date
 
-from recallwatch import config, pipeline, render, stages, state
+from recallwatch import catalog, config, pipeline, render, stages, state
+from recallwatch.schemas import Item, Recall, Watchlist
 
 from conftest import DRUG_QUOTE, FOOD_QUOTE
 
@@ -89,12 +91,56 @@ def test_record_seen_then_select_skips_checked_recalls_unless_items_are_new(run_
     pipeline.record_seen(run_dir)
     seen = state.load_seen()
     assert seen["recalls"]["HC-83033"] == "2026-12-01" and "item-0|HC-83033" in seen["matched"]
-    recalls = stages.Run(run_dir).recalls
+    run = stages.Run(run_dir)
+    recalls = run.recalls
     newer = recalls["HC-1"].model_copy(update={"last_updated": "2026-12-02"})
     batch = [recalls["HC-83033"], recalls["HC-83023"], newer]
-    ids = ["item-0", "item-1", "item-2"]
-    assert [r.recall_id for r in pipeline.select_to_match(batch, ids, seen, set(ids))] == ["HC-1"]   # only the updated one
-    assert len(pipeline.select_to_match(batch, ids + ["item-new"], seen, set(ids))) == 3            # new item → everything
+    items = list(run.items.values())
+    ids = {i.item_id for i in items}
+    today = date(2026, 12, 3)
+    got = pipeline.select_to_match(batch, items, seen, ids, today)
+    assert [(r.recall_id, new) for r, new in got] == [("HC-1", True)]            # only the updated one
+    watch = Item(category="toy", brand="New", product="thing", item_id="item-new")
+    got = pipeline.select_to_match(batch, items + [watch], seen, ids, today)       # new watchlist item → everything
+    assert [(r.recall_id, new) for r, new in got] == [("HC-83033", False), ("HC-83023", False), ("HC-1", True)]
+
+
+def test_new_receipt_item_only_reaches_back_30_days_before_its_purchase(run_dir):
+    # Review I1: a first-time grocery product is compared with recalls from 30 days before it was bought,
+    # not the whole 90-day window, and already-checked recalls are marked so known items skip them.
+    seen = {"recalls": {"HC-old": "2026-09-20", "HC-mid": "2026-11-10"}}
+    base = dict(publisher="HC", group="food", title="t", url="u")
+    batch = [Recall(recall_id="HC-old", last_updated="2026-09-20", **base),
+             Recall(recall_id="HC-mid", last_updated="2026-11-10", **base),
+             Recall(recall_id="HC-new", last_updated="2026-12-02", **base)]
+    known = Item(category="food", brand="PC", product="cookies", item_id="item-k")
+    bought = Item(category="food", brand="PC", product="milk", source="receipt", purchased="2026-11-27", item_id="item-r")
+    got = pipeline.select_to_match(batch, [known, bought], seen, {"item-k"}, date(2026, 12, 3))
+    assert [(r.recall_id, new) for r, new in got] == [("HC-mid", False), ("HC-new", True)]
+    text = catalog.build_catalog([r for r, _ in got], {"HC-new"})
+    assert '"new": true' in text.splitlines()[1] and '"new"' not in text.splitlines()[0]
+    prompt = catalog.build_prompt(Watchlist(items=[known, bought]), text, 2, ["item-r"])
+    assert "## Known items (1): compare ONLY with recalls marked" in prompt
+    assert prompt.index("item-k") < prompt.index("## New items (1)") < prompt.index("item-r")
+
+
+def test_summary_only_recall_counts_as_checked_after_three_tries(run_dir):
+    # Review B2: a page that never loads must not send its recall to the matcher forever; once the page
+    # loads (a new version), it is matched again with full details.
+    recalls = json.loads((run_dir / "recalls.json").read_text())
+    recalls[2]["details_available"] = False                       # HC-1: summary only
+    (run_dir / "recalls.json").write_text(json.dumps(recalls))
+    save_and_finish(run_dir, [])
+    for n in (1, 2):
+        pipeline.record_seen(run_dir)
+        assert "HC-1" not in state.load_seen()["recalls"] and state.load_seen()["summary_tries"]["HC-1"] == n
+    pipeline.record_seen(run_dir)
+    seen = state.load_seen()
+    assert seen["recalls"]["HC-1"] == "2026-11-30|summary" and "HC-1" not in seen["summary_tries"]
+    summary = Recall.model_validate(recalls[2])
+    assert pipeline.select_to_match([summary], [], seen, set(), date(2026, 12, 3)) == []
+    full = summary.model_copy(update={"details_available": True})
+    assert [r.recall_id for r, _ in pipeline.select_to_match([full], [], seen, set(), date(2026, 12, 3))] == ["HC-1"]
 
 
 def test_old_seen_file_format_is_ignored(run_dir):

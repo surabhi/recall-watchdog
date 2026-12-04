@@ -71,7 +71,7 @@ Sources: {% for name, ok in meta.sources_ok.items() %}{{ "✅" if ok else "⚠�
 </details>
 {% endfor %}
 {% elif not meta.matching_failed %}
-✅ **No new recalls matched your {{ meta.items_checked }} items.** {{ meta.recall_count }} recalls from {{ meta.sources_ok.keys() | join(", ") }} are in the window; {{ meta.recalls_to_match }} new or updated ones were checked{% if meta.already_checked_recalls_skipped %} ({{ meta.already_checked_recalls_skipped }} were already checked on an earlier run){% endif %}{% if meta.already_checked_pairs_skipped %}, and {{ meta.already_checked_pairs_skipped }} match(es) were already reported earlier{% endif %}.
+✅ **No new recalls matched your {{ meta.items_checked }} items.** {{ meta.recall_count }} recalls from {{ meta.sources_ok.keys() | join(", ") }} are in the window; {{ meta.new_recalls if meta.new_recalls is defined else meta.recalls_to_match }} new or updated ones were checked{% if meta.already_checked_recalls_skipped %} ({{ meta.already_checked_recalls_skipped }} were already checked on an earlier run){% endif %}{% if meta.already_checked_pairs_skipped %}, and {{ meta.already_checked_pairs_skipped }} match(es) were already reported earlier{% endif %}.
 {% endif %}
 {% if still_open %}
 

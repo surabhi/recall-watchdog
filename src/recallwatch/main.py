@@ -96,8 +96,8 @@ def cmd_run(args) -> int:
         print("Dry run: stopping before the agents. The matcher's recall list is in", run_dir / "catalog.jsonl")
         return 0
 
-    # Step 4a, matching: ONE claude -p call; the recall-matcher compares every item with every recall.
-    # Skipped (no Claude usage) when there are no new or updated recalls to check.
+    # Step 4a, matching: ONE claude -p call; the recall-matcher compares the items with the recalls.
+    # Skipped (no Claude usage) when there are no new or updated recalls and no new items to check.
     cost = {"total_cost_usd": 0.0, "num_turns": 0, "duration_ms": 0}
     if meta["recalls_to_match"]:
         print(f"Matching {len(wl.items)} items against {meta['recalls_to_match']} recalls (one claude -p call)…")
@@ -111,15 +111,18 @@ def cmd_run(args) -> int:
             print(f"Matching didn't finish; nothing was marked as checked. Details: {run_dir / 'matcher_stream.jsonl'}",
                   file=sys.stderr)
             return _finish(args, run_dir, {**meta, "matching_failed": True}, wl, cost, ok=False)
-        meta = pipeline.finish_matching(run_dir)
-        print(f"  {meta['matches_found']} match(es) found"
-              + (f", {meta['already_checked_pairs_skipped']} already reported" if meta["already_checked_pairs_skipped"] else ""))
     else:
         print("No new or updated recalls to match: skipping the matcher (no Claude usage).")
+    # Pairs from the matcher's save plus any earlier match whose write-up failed (redone below).
+    meta = pipeline.finish_matching(run_dir)
+    if meta["matches_found"]:
+        print(f"  {meta['matches_found']} match(es)"
+              + (f", {meta['already_checked_pairs_skipped']} already reported" if meta["already_checked_pairs_skipped"] else ""))
 
     # Step 4b, risk + action steps: the director runs the risk-analyst and action-writer, only when
     # there are new matches or worth-knowing candidates. If it fails, the report still shows every match
-    # (code-written fallback cards), and nothing is marked as checked so it's all redone next run.
+    # (code-written fallback cards); the matches are kept as pending, so the next run redoes only this step.
+    written = True
     has_matches = any(meta["pairs_by_group"].values())
     if has_matches or meta["worth_candidates"]:
         print("Rating severity and writing action steps (claude -p)…")
@@ -130,15 +133,13 @@ def cmd_run(args) -> int:
         except RuntimeError as exc:
             print(f"Agent run failed: {exc}", file=sys.stderr)
             missing = ["risk", "report"]
-        # REVIEW(M1): with no matches but worth-knowing picks, a missing report still counts as OK,
-        # and record_seen marks the picks (from risk.json) as shown though they never were.
-        if has_matches and missing:
-            print(f"Agent run incomplete ({', '.join(missing)}); the report uses code-written entries. "
-                  f"Details: {run_dir / 'stream.jsonl'}", file=sys.stderr)
-            # agents_failed is for metrics.json only (the template uses the fallback cards). REVIEW(L8)
-            return _finish(args, run_dir, {**meta, "agents_failed": True}, wl, cost, ok=False)
+        if missing:
+            written = False
+            print(f"Agent run incomplete ({', '.join(missing)}); the report uses code-written entries, and the "
+                  f"write-up is redone next run. Details: {run_dir / 'stream.jsonl'}", file=sys.stderr)
+            meta = {**meta, "agents_failed": True}   # for metrics.json (the template uses the fallback cards)
 
-    return _finish(args, run_dir, meta, wl, cost, ok=True)
+    return _finish(args, run_dir, meta, wl, cost, ok=True, written=written)
 
 
 # WHAT: Sum cost, turns and duration across the matcher and director calls.
@@ -151,14 +152,17 @@ def _add_cost(total: dict, result: dict) -> None:
 
 
 # WHAT: The end of every run, successful or not: snapshot still-open matches, write the report
-#       (output/<run stamp>.md plus output/latest.md) and metrics, record state only if the run was
-#       complete and every source worked, then notify. Returns the exit code (0 only for a complete run).
+#       (output/<run stamp>.md plus output/latest.md) and metrics, record state if matching finished (ok),
+#       notify, then prune old run folders. Returns the exit code (0 only when matching and the write-up
+#       both finished).
 # WHY:  The user always gets a report and a notification, even when an agent step failed. A failed run
-#       says so instead of looking like "no recalls", and nothing is marked as checked, so the next run
-#       redoes it. One file per run means a second run on the same day can't overwrite an earlier report.
+#       says so instead of looking like "no recalls". State is saved whenever matching finished, even if a
+#       source or the write-up failed (reviews B1, I2): checked recalls stay checked, unwritten matches are
+#       kept as pending, and only a failed source's window waits. One file per run means a second run on
+#       the same day can't overwrite an earlier report.
 # WHO CALLS: cmd_run, on every exit path after the run folder exists (success, matching failed,
 #       director failed); not on --dry-run.
-def _finish(args, run_dir, meta: dict, wl, cost: dict, ok: bool) -> int:
+def _finish(args, run_dir, meta: dict, wl, cost: dict, ok: bool, written: bool = True) -> int:
     (run_dir / "meta.json").write_text(json.dumps(meta, indent=1))
     pipeline.snapshot_open(run_dir)
     report_text = render.render(run_dir)
@@ -170,18 +174,23 @@ def _finish(args, run_dir, meta: dict, wl, cost: dict, ok: bool) -> int:
                "agent_turns": cost["num_turns"] or None, "agent_duration_ms": cost["duration_ms"] or None}
     (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=1))
 
-    if ok and all(meta["sources_ok"].values()):
-        pipeline.record_seen(run_dir)
-        pipeline.record_open(run_dir)
-        state.record_success(date.fromisoformat(meta["today"]), [i.item_id for i in wl.items])
-    elif ok:
-        print("Some sources failed: this window will be checked again next run.")
+    if ok:
+        pipeline.record_seen(run_dir, written)
+        if written:
+            pipeline.record_open(run_dir)
+        state.record_success(date.fromisoformat(meta["today"]), [i.item_id for i in wl.items], meta["sources_ok"])
+        if not all(meta["sources_ok"].values()):
+            print("Some sources failed: their recalls will be downloaded and checked again next run.")
 
     message, urgent = render.headline(run_dir)
     print(f"{message}\nReport: {out}")
     if not args.no_open:
         notify.notify(message, out, urgent)
-    return 0 if ok else 1
+    try:
+        pipeline.clean(config.settings().get("runs", {}).get("keep_days", 90))
+    except OSError as exc:            # pruning is housekeeping; it must never fail a run
+        print(f"Couldn't delete old run folders: {exc}", file=sys.stderr)
+    return 0 if ok and written else 1
 
 
 # WHAT: argparse entry point (`recallwatch` script): run (default), add, list, receipts, promote, open,
@@ -235,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{len(rows)} open match(es)")
         return 0
     if args.cmd == "clean":
-        runs, pages = pipeline.clean(args.days)
+        runs, pages = pipeline.clean(args.days)   # also runs automatically after each run
         print(f"Deleted {runs} run folder(s) and {pages} cached recall page(s) older than {args.days} days.")
         return 0
     # REVIEW(L3): runs outside RunLock; a dismiss during a run is overwritten by record_open.

@@ -67,9 +67,24 @@ def _read_json(path: Path, default):
 # WHY:  A purchase's identity is the content of its images, so renaming files doesn't trigger a re-read
 #       but adding or changing a screenshot does.
 #       SHA-1 is fine here: it's a change detector, not a security boundary.
-# WHO CALLS: purchases, for every image.
-def _file_hash(path: Path) -> str:
-    return hashlib.sha1(path.read_bytes()).hexdigest()
+# WHO CALLS: purchases, for every image (with the HASHES cache).
+def _file_hash(path: Path, cache: dict | None = None) -> str:
+    if cache is None:
+        return hashlib.sha1(path.read_bytes()).hexdigest()
+    st = path.stat()
+    key, stamp = str(path.resolve()), [st.st_size, st.st_mtime_ns]
+    hit = cache.get(key)
+    if hit and hit[:2] == stamp:
+        return hit[2]
+    digest = hashlib.sha1(path.read_bytes()).hexdigest()
+    cache[key] = [*stamp, digest]
+    return digest
+
+
+# WHAT: data/cache/receipt_hashes.json = {absolute path: [size, mtime_ns, sha1]}.
+# WHY:  Review I6: every image used to be read and hashed on every run and on `list`. A file whose size and
+#       modification time haven't changed keeps its hash, so a growing receipts folder stays fast.
+HASHES = config.CACHE_DIR / "receipt_hashes.json"
 
 
 # WHAT: The image files directly in a folder, sorted by name.
@@ -98,7 +113,6 @@ def _folder_date(name: str) -> str | None:
 #       receipt_id hashed from the contents of all its images.
 # WHY:  One purchase = all its screenshots, read together, so overlapping screenshots aren't listed twice.
 # WHO CALLS: scan (each run and `receipts`), and indirectly show.
-# REVIEW(L5): hashes every image on every run and on `list`/`receipts`; cache by (path, size, mtime).
 def purchases() -> list[dict]:
     """Every purchase in the receipts folder: {key, folder_date, files, receipt_id}."""
     root = folder()
@@ -112,9 +126,14 @@ def purchases() -> list[dict]:
                 out.append({"key": entry.name, "folder_date": _folder_date(entry.name), "files": files})
         elif entry.is_file() and entry.suffix.lower() in IMAGE_EXT:
             out.append({"key": entry.name, "folder_date": None, "files": [entry]})
+    cache = _read_json(HASHES, {})
     for p in out:
-        digest = hashlib.sha1("".join(sorted(_file_hash(f) for f in p["files"])).encode()).hexdigest()
+        digest = hashlib.sha1("".join(sorted(_file_hash(f, cache) for f in p["files"])).encode()).hexdigest()
         p["receipt_id"] = digest[:12]
+    live = {str(f.resolve()) for p in out for f in p["files"]}
+    cache = {k: v for k, v in cache.items() if k in live}      # forget deleted screenshots
+    if out:
+        state.write_atomic(HASHES, json.dumps(cache))
     return out
 
 

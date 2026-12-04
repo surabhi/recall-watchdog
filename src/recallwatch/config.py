@@ -1,7 +1,7 @@
 """Paths, URLs, safety constants and settings shared by the CLI, the MCP server process and the tests.
 
 Every folder the agent touches (config/, data/, runs/, output/, templates/, prompts/) is derived from ROOT,
-and RECALLWATCH_ROOT / RECALLWATCH_DATA_DIR / RECALLWATCH_RUN_DIR let the separate MCP server process
+and RECALLWATCH_ROOT / RECALLWATCH_HOME / RECALLWATCH_DATA_DIR / RECALLWATCH_RUN_DIR let the separate MCP server process
 and the tests point at the same (or a temporary) tree. Tunables live in config/pipeline.toml (settings()).
 """
 
@@ -18,12 +18,16 @@ from pathlib import Path
 # REVIEW(L12): parents[2] is the repo only for an editable install (pip install -e).
 ROOT = Path(os.environ.get("RECALLWATCH_ROOT", Path(__file__).resolve().parents[2]))
 CONFIG_DIR = ROOT / "config"      # pipeline.toml, url_allowlist.txt, the watchlist files
-# WHAT: Where state, seen-pairs, receipt items and the download cache live.
-# WHY:  Overridable so tests (and the live receipt test) never touch the user's real history.
-DATA_DIR = Path(os.environ.get("RECALLWATCH_DATA_DIR", ROOT / "data"))  # tests point this at a temp folder
+# WHAT: Where everything a run writes lives: data/ (state, receipt items, download cache), runs/ and
+#       output/. RECALLWATCH_HOME moves all three together (default: the project root).
+# WHY:  A test or experiment pointed at another home can't touch the user's real state, run folders or
+#       output/latest.md (review B5: moving only data/ left experiments writing the real reports).
+#       RECALLWATCH_DATA_DIR still overrides data/ alone (the MCP server receives it from run.py).
+HOME = Path(os.environ.get("RECALLWATCH_HOME", ROOT))
+DATA_DIR = Path(os.environ.get("RECALLWATCH_DATA_DIR", HOME / "data"))
 CACHE_DIR = DATA_DIR / "cache"
-RUNS_DIR = ROOT / "runs"          # one folder per run: inputs, every agent stage, traces (auditable/replayable)
-OUTPUT_DIR = ROOT / "output"      # the Markdown reports the user reads
+RUNS_DIR = HOME / "runs"          # one folder per run: inputs, every agent stage, traces (auditable/replayable)
+OUTPUT_DIR = HOME / "output"      # the Markdown reports the user reads
 TEMPLATES_DIR = ROOT / "templates"   # report.md.j2 (rendered by code, not an agent)
 PROMPTS_DIR = ROOT / "prompts"       # the director's runbook
 

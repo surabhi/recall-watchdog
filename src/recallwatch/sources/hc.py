@@ -55,21 +55,34 @@ PROVINCES = [
 
 # ---------------- index ----------------
 
-# WHAT: Download the full JSON index (~16 MB, ~34k recalls), cached for index_max_age_hours.
-# WHY:  One bulk download per run, whatever you own (privacy); the cache makes reruns on the same
-#       day cheap.
-#       The cache is keyed by file age, not by window, since the index always holds every recall.
-# WHO CALLS: load_recalls, and pipeline.prepare (for tc_recall_urls; normally a cache hit).
+# WHAT: The full JSON index (~16 MB, ~34k recalls): the cached copy if it is younger than
+#       index_max_age_hours, else a conditional download (If-None-Match / If-Modified-Since) that returns
+#       304 when the agency hasn't published a new file, so only a changed index is downloaded again.
+# WHY:  One bulk download per run, whatever you own (privacy). The server sends ETag and Last-Modified
+#       (checked 2026-12-03) and the file changes about once a day, so most re-checks cost a few hundred
+#       bytes instead of 16 MB (review I4). The cache is keyed by file age, not by window, since the index
+#       always holds every recall.
+# WHO CALLS: pipeline.prepare, once per run (the result is shared by the HC and TC steps).
 def fetch_index(client: httpx.Client) -> list[dict]:
     cache = config.CACHE_DIR / "hc_index.json"
+    tags = config.CACHE_DIR / "hc_index.headers.json"
     max_age = config.settings()["fetch"]["index_max_age_hours"] * 3600
     if cache.exists() and time.time() - cache.stat().st_mtime < max_age:
         return json.loads(cache.read_text())
-    resp = client.get(config.HC_INDEX_URL, timeout=120)
+    headers = {}
+    if cache.exists() and tags.exists():
+        saved = json.loads(tags.read_text())
+        headers = {k: v for k, v in (("If-None-Match", saved.get("etag")),
+                                     ("If-Modified-Since", saved.get("last_modified"))) if v}
+    resp = client.get(config.HC_INDEX_URL, timeout=120, headers=headers)
+    if resp.status_code == 304:
+        cache.touch()                                  # still current: restart the max-age clock
+        return json.loads(cache.read_text())
     resp.raise_for_status()
     data = resp.json()
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(data))
+    tags.write_text(json.dumps({"etag": resp.headers.get("etag"), "last_modified": resp.headers.get("last-modified")}))
     return data
 
 
@@ -376,14 +389,14 @@ def from_index_only(entry: dict) -> Recall:
     )
 
 
-# WHAT: Source entry point: index -> window -> fetch and parse each page (sequential, paced), with
-#       progress logging and an index-only fallback per recall.
+# WHAT: Source entry point: index (passed in by pipeline.prepare, or fetched) -> window -> fetch and parse
+#       each page (sequential, paced), with progress logging and an index-only fallback per recall.
 # WHY:  Called by pipeline.prepare inside its own try/except, so a Health Canada failure (e.g. the index
 #       is down) marks only this source as failed. Pages are fetched one at a time with a pause, which is
 #       slow on a first run but polite; the page cache makes later runs fast.
 # WHO CALLS: pipeline.prepare.
-def load_recalls(client: httpx.Client, since: date, log=print) -> list[Recall]:
-    index = fetch_index(client)
+def load_recalls(client: httpx.Client, since: date, log=print, index: list[dict] | None = None) -> list[Recall]:
+    index = index if index is not None else fetch_index(client)
     entries = select_window(index, since)
     pause = config.settings()["fetch"]["seconds_between_pages"]
     recalls = []

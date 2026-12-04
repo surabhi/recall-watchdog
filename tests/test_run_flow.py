@@ -49,16 +49,22 @@ def harness(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "datetime", type("FakeNow", (), {
         "now": staticmethod(lambda: datetime(2026, 12, 3, 9, 0, next(ticks)))}))   # a distinct run folder per run
 
-    h = {"matches": MATCHES, "matcher_fails": False, "director": "ok", "notes": []}
+    h = {"matches": MATCHES, "matcher_fails": False, "director": "ok", "notes": [], "nothing_new": False,
+         "matcher_calls": 0}
 
     def fake_prepare(run_dir, wl_, since, today, is_example, log=print):
         write_prepared_run(run_dir)
         meta = json.loads((run_dir / "meta.json").read_text())
         meta["sources_ok"] = {"Health Canada / CFIA": True, "Transport Canada": True}
+        if h["nothing_new"]:
+            meta["recalls_to_match"] = 0
         (run_dir / "meta.json").write_text(json.dumps(meta))
+        # like the real prepare: earlier matches still waiting for a write-up
+        (run_dir / "pending.json").write_text(json.dumps(list(state.load_seen()["pending"].values())))
         return meta
 
     def fake_matcher(run_dir, log=print):
+        h["matcher_calls"] += 1
         if h["matcher_fails"]:
             raise RuntimeError("agent run exceeded 25 minutes and was stopped")
         assert stages.save_stage(stages.Run(run_dir), "matches", {"matches": h["matches"]})["ok"]
@@ -124,7 +130,7 @@ def test_matcher_failure_still_reports_and_notifies_but_records_nothing(harness)
     assert state.last_success() is None and state.load_seen()["recalls"] == {}
 
 
-def test_director_failure_shows_every_match_as_fallback_and_records_nothing(harness):
+def test_director_failure_shows_every_match_then_only_the_write_up_is_redone(harness):
     harness["director"] = "raise"
     assert go() == 1
     message, report, urgent = harness["notes"][-1]
@@ -133,7 +139,18 @@ def test_director_failure_shows_every_match_as_fallback_and_records_nothing(harn
     assert "Dreamy brand baby crib" in text                          # headline = recall title
     assert config.MEDICINE_STEP in text                               # medicine rule holds in fallbacks too
     assert urgent and "Urgent recall" in message                      # severity from the code floor (crib)
-    assert state.last_success() is None and state.load_open() == {}
+    # Review I2: the matcher's work is kept: recalls are checked, the matches wait for a write-up.
+    seen = state.load_seen()
+    assert state.load_open() == {} and len(seen["pending"]) == 3 and seen["matched"] == {}
+    assert "HC-83033" in seen["recalls"]
+
+    harness.update(director="ok", nothing_new=True)                    # next run: no new recalls at all
+    assert go() == 0
+    assert harness["matcher_calls"] == 1                               # matching was not repeated
+    text = harness["notes"][-1][1].read_text()
+    assert text.count("Agent headline") == 3 and "Written by code" not in text
+    seen = state.load_seen()
+    assert seen["pending"] == {} and len(seen["matched"]) == 3 and len(state.load_open()) == 3
 
 
 def test_missing_report_stage_falls_back_with_agent_severity(harness):
@@ -158,7 +175,9 @@ def test_stale_report_is_detected(run_dir):
     assert not stages.validate_stage(r, "report")["ok"]
 
 
-def test_failed_source_reports_but_does_not_advance_state(harness, monkeypatch):
+def test_failed_source_still_saves_what_was_checked_but_holds_its_window(harness, monkeypatch):
+    # Review B1: matches from the working source are recorded (not reported as new on every run), and
+    # only the failed source's window waits.
     real = pipeline.prepare
 
     def tc_down(run_dir, *a, **kw):
@@ -169,7 +188,18 @@ def test_failed_source_reports_but_does_not_advance_state(harness, monkeypatch):
     monkeypatch.setattr(pipeline, "prepare", tc_down)
     assert go() == 0
     assert "Transport Canada couldn't be checked" in harness["notes"][-1][1].read_text()
-    assert state.last_success() is None and state.load_open() == {}
+    assert state.last_success() is None                     # TC has never fully succeeded: full window next run
+    assert len(state.load_open()) == 3 and len(state.load_seen()["recalls"]) == 3
+    assert go() == 0
+    assert "No new recalls matched" in harness["notes"][-1][1].read_text()   # not re-reported as new
+
+
+def test_old_run_folders_are_pruned_after_a_run(harness):
+    # Review I7: pruning runs automatically.
+    old = config.RUNS_DIR / "2020-01-01_120000"
+    (old / "receipts").mkdir(parents=True)
+    assert go() == 0
+    assert not old.exists() and (config.RUNS_DIR / "2026-12-03_090000").exists()
 
 
 PNG = bytes.fromhex(

@@ -68,7 +68,7 @@ def test_stream_log_redacts_images_and_receipt_payloads():
 def test_trace_hook_does_not_log_receipt_payloads(tmp_path, monkeypatch):
     monkeypatch.setenv("RECALLWATCH_RUN_DIR", str(tmp_path))
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
-        "hook_event_name": "PreToolUse", "tool_name": "mcp__recallwatch__save_receipt",
+        "hook_event_name": "SubagentStop", "tool_name": "mcp__recallwatch__save_receipt",
         "tool_input": {"receipt_id": "abc", "data": "{\"customer_name\": \"X\"}"}})))
     trace_hook.main()
     line = (tmp_path / "trace.jsonl").read_text()
@@ -77,6 +77,7 @@ def test_trace_hook_does_not_log_receipt_payloads(tmp_path, monkeypatch):
 
 def test_trace_hook_command_skips_python_outside_a_run():
     settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
+    assert list(settings["hooks"]) == ["SubagentStop"]      # review I5: no Python start-up per tool call
     commands = [h["command"] for hooks in settings["hooks"].values() for entry in hooks for h in entry["hooks"]]
     assert commands and all(c.startswith('[ -z "$RECALLWATCH_RUN_DIR" ] ||') for c in commands)
     env = {k: v for k, v in os.environ.items() if k != "RECALLWATCH_RUN_DIR"}
@@ -116,6 +117,9 @@ def test_run_lock_blocks_a_second_run_and_takes_over_a_stale_lock(tmp_path, monk
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
     (tmp_path / "run.lock").write_text(str(dead.pid))       # left behind by a crashed run
+    with state.RunLock():
+        assert (tmp_path / "run.lock").read_text() == str(os.getpid())
+    (tmp_path / "run.lock").write_text("")                  # review B4: crashed before writing its pid
     with state.RunLock():
         assert (tmp_path / "run.lock").read_text() == str(os.getpid())
 
@@ -167,3 +171,28 @@ def test_clean_removes_old_runs_and_pages_only(tmp_path, monkeypatch):
     assert pipeline.clean(180, today=date(2026, 12, 3)) == (1, 1)
     assert sorted(p.name for p in (tmp_path / "runs").iterdir()) == ["2026-11-30_120000", "notes"]
     assert [p.name for p in pages.iterdir()] == ["new.html"]
+
+
+def test_receipt_hashes_are_cached_by_size_and_mtime(tmp_path, monkeypatch):
+    # Review I6: an unchanged screenshot isn't read and hashed again.
+    inbox = tmp_path / "inbox" / "2026-11-20"
+    inbox.mkdir(parents=True)
+    (inbox / "a.png").write_bytes(PNG)
+    monkeypatch.setattr(receipts, "folder", lambda: tmp_path / "inbox")
+    monkeypatch.setattr(receipts, "HASHES", tmp_path / "hashes.json")
+    first = receipts.purchases()[0]["receipt_id"]
+    cache = json.loads((tmp_path / "hashes.json").read_text())
+    (key, (size, mtime, _)), = cache.items()
+    (tmp_path / "hashes.json").write_text(json.dumps({key: [size, mtime, "0" * 40]}))
+    assert receipts.purchases()[0]["receipt_id"] != first          # the cached hash was used, not the file
+    os.utime(inbox / "a.png", ns=(1, 1))                             # touched: hashed again
+    assert receipts.purchases()[0]["receipt_id"] == first
+
+
+def test_recallwatch_home_moves_data_runs_and_output_together(tmp_path):
+    # Review B5: an experiment pointed at another home can't write the real runs/ or output/latest.md.
+    code = "from recallwatch import config; print(config.DATA_DIR, config.RUNS_DIR, config.OUTPUT_DIR)"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RECALLWATCH_")}
+    out = subprocess.run([sys.executable, "-c", code], env={**env, "RECALLWATCH_HOME": str(tmp_path)},
+                         capture_output=True, text=True, check=True).stdout.split()
+    assert out == [str(tmp_path / "data"), str(tmp_path / "runs"), str(tmp_path / "output")]
