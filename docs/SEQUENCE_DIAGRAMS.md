@@ -12,7 +12,7 @@ The diagrams are [Mermaid](https://mermaid.js.org/). They render on GitHub and i
 5. [Step 3: download and prepare (code only)](#5-step-3-download-and-prepare-code-only)
 6. [Step 4a: matching (recall-matcher agent)](#6-step-4a-matching-recall-matcher-agent)
 7. [Step 4b: severity and action steps (director, risk-analyst and action-writer)](#7-step-4b-severity-and-action-steps-director-risk-analyst-and-action-writer)
-8. [Step 5: finish (report, state, notification, pruning)](#8-step-5-finish-report-state-notification-pruning)
+8. [Step 5: finish (report, state, summary, pruning)](#8-step-5-finish-report-state-summary-pruning)
 9. [How one `claude -p` call runs](#9-how-one-claude--p-call-runs)
 10. [Failure paths and what the user sees](#10-failure-paths-and-what-the-user-sees)
 11. [The other CLI commands (no agents)](#11-the-other-cli-commands-no-agents)
@@ -40,7 +40,6 @@ The diagrams are [Mermaid](https://mermaid.js.org/). They render on GitHub and i
 | **action-writer** | Subagent: writes the plain-English, fact-checked report text | `.claude/agents/action-writer.md` |
 | **Trace hook** | Claude Code hook that logs each subagent stop to `trace.jsonl` | `trace_hook.py`, `.claude/settings.json` |
 | **Renderer** | Builds the report context and Markdown from the run folder | `render.py`, `templates/report.md.j2` |
-| **Notifier** | macOS notification | `notify.py` |
 | **State** | `data/state.json` and the run lock | `state.py` |
 
 **Ground rule: code does the facts, agents do the judgement.** Downloads, severity floors, match ids, province flags, fact checks, the medicine rule, rendering and every state change are code. Agents decide whether an item matches a recall, how urgent a match is, which watched category a recall belongs to, and what to write. Agents can only see data and save results through the MCP server, and every save is validated. Invalid output is sent back to the agent with errors it can fix.
@@ -64,9 +63,8 @@ sequenceDiagram
     participant Claude as claude -p sessions
     participant Rend as Renderer
     participant State as State (data/state.json)
-    participant Note as Notifier
 
-    User->>CLI: recallwatch [--since D] [--dry-run] [--no-open] [--no-receipts]
+    User->>CLI: recallwatch [--since D] [--dry-run] [--no-receipts]
     CLI->>Lock: acquire (exit if another run holds it)
     CLI->>CLI: create runs/YYYY-MM-DD_HHMMSS/
 
@@ -116,8 +114,7 @@ sequenceDiagram
     opt ok and not --since
         CLI->>State: pipeline.record(), record_success()
     end
-    CLI->>Note: notify(headline, report, urgent)
-    Note-->>User: macOS notification (sound if urgent)
+    CLI-->>User: print headline + report path
     CLI->>Pipe: clean(keep_days=90)
     CLI->>Lock: release
     CLI-->>User: exit 0 (matching and write-up finished) or 1
@@ -445,7 +442,7 @@ Every tool call is already in the saved stream log (`*_stream.jsonl`, with `pare
 
 ---
 
-## 8. Step 5: finish (report, state, notification, pruning)
+## 8. Step 5: finish (report, state, summary, pruning)
 
 `main._finish` runs at the end of **every** run that gets past prepare, whether it succeeded or not.
 
@@ -458,7 +455,6 @@ sequenceDiagram
     participant RunDir as runs/RUN/
     participant Out as output/
     participant State as data/state.json
-    participant Note as Notifier
     actor User
 
     CLI->>RunDir: meta.json (+ cost, turns, duration; matching_failed / agents_failed if set)
@@ -480,10 +476,7 @@ sequenceDiagram
 
     CLI->>Rend: headline(ctx)
     Note over Rend: urgent match > any match > matching failed ><br/>source failed > still open > all clear
-    opt not --no-open
-        CLI->>Note: notify(message, report, urgent)
-        Note-->>User: terminal-notifier (click opens report) or osascript, with a sound if urgent
-    end
+    CLI-->>User: print the summary line and the report path
     CLI->>Pipe: clean(keep_days): run folders and cached pages older than 90 days,<br/>and any staged receipt images left in a run folder
     CLI-->>User: exit 0 if matching and the write-up finished, else 1
 ```

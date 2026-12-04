@@ -5,7 +5,7 @@ sequenceDiagram
     participant Gov as recalls-rappels.canada.ca<br/>(Health Canada, CFIA, Transport Canada)
     participant Matcher as recall-matcher agent<br/>(one claude -p call)
     participant Files as runs/ and data/state.json
-    participant Mac as Report + notification
+    participant Rep as Report
 
     You->>RW: recallwatch (weekly)
     RW->>Files: recall versions already checked, items already known
@@ -23,6 +23,6 @@ sequenceDiagram
         RW->>RW: director writes a Worth knowing note (see use case 2)
     end
     RW->>Files: record checked recall versions<br/>(the window waits only if the download failed)
-    RW->>Mac: No new recalls matched your N items + anything still open
-    Mac-->>You: quiet notification
+    RW->>Rep: No new recalls matched your N items + anything still open
+    Rep-->>You: output/latest.md + one-line summary
     RW->>Files: delete run folders older than 90 days

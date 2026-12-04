@@ -1,6 +1,6 @@
 """End-to-end `recallwatch run` with the two claude -p calls replaced by fakes that save stages
 directly (no Claude usage). Covers what the user sees across runs: always a report and a
-notification, matches that stay visible until dismissed, and failures that never look like
+summary line, matches that stay visible until dismissed, and failures that never look like
 "no recalls"."""
 
 import argparse
@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from conftest import DRUG_QUOTE, FOOD_QUOTE, write_prepared_run
 
-from recallwatch import config, main, notify, pipeline, receipts, run, stages, state, watchlist
+from recallwatch import config, main, pipeline, receipts, render, run, stages, state, watchlist
 
 MATCHES = [
     {"item_id": "item-0", "recall_id": "HC-83033", "verdict": "likely", "evidence_quote": FOOD_QUOTE, "reason": "same"},
@@ -65,7 +65,8 @@ def report_for(risk: dict) -> dict:
 
 @pytest.fixture
 def harness(tmp_path, monkeypatch):
-    """Patches downloads, both claude -p calls and notifications. Returns a dict of knobs and records."""
+    """Patches downloads and both claude -p calls, and records each run's summary line and report.
+    Returns a dict of knobs and records."""
     monkeypatch.setattr(config, "RUNS_DIR", tmp_path / "runs")
     monkeypatch.setattr(config, "OUTPUT_DIR", tmp_path / "output")
     wl = write_prepared_run(tmp_path / "template")
@@ -119,18 +120,26 @@ def harness(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "prepare", fake_prepare)
     monkeypatch.setattr(run, "run_matcher", fake_matcher)
     monkeypatch.setattr(run, "run_agents", fake_director)
-    monkeypatch.setattr(notify, "notify", lambda message, report, urgent: h["notes"].append((message, report, urgent)))
+    real_headline = render.headline
+
+    def recording_headline(run_dir, ctx=None):
+        # Called right after the report is written, so the run's report is output/<run folder name>.md.
+        message = real_headline(run_dir, ctx)
+        h["notes"].append((message, config.OUTPUT_DIR / f"{run_dir.name}.md"))
+        return message
+
+    monkeypatch.setattr(render, "headline", recording_headline)
     return h
 
 
 def go(no_receipts: bool = True, since=None) -> int:
-    return main.cmd_run(argparse.Namespace(since=since, dry_run=False, no_open=False, no_receipts=no_receipts))
+    return main.cmd_run(argparse.Namespace(since=since, dry_run=False, no_receipts=no_receipts))
 
 
-def test_success_writes_per_run_report_and_latest_records_state_and_notifies(harness):
+def test_success_writes_per_run_report_and_latest_records_state_and_summarizes(harness):
     assert go() == 0
-    message, report, urgent = harness["notes"][-1]
-    assert urgent and "Urgent recall" in message
+    message, report = harness["notes"][-1]
+    assert "Urgent recall" in message
     assert report.name == "2026-12-03_090000.md" and (report.parent / "latest.md").read_text() == report.read_text()
     assert "Agent headline" in report.read_text()
     assert state.last_success() is not None
@@ -141,12 +150,12 @@ def test_reported_match_stays_visible_until_dismissed_and_reports_never_overwrit
     assert go() == 0
     first = harness["notes"][-1][1]
     assert go() == 0  # same matches again: already reported, not new
-    second_msg, second, urgent = harness["notes"][-1]
+    second_msg, second = harness["notes"][-1]
     assert first != second and first.exists()  # the earlier report is kept
     text = second.read_text()
     assert "Still open (reported earlier)" in text and "No new recalls matched" in text
     assert "recallwatch dismiss HC-1 item-2" in text
-    assert "3 still open" in second_msg and not urgent
+    assert "3 still open" in second_msg and "Urgent" not in second_msg
 
     assert main.main(["dismiss", "HC-1"]) == 0
     assert go() == 0
@@ -155,10 +164,10 @@ def test_reported_match_stays_visible_until_dismissed_and_reports_never_overwrit
     assert main.main(["dismiss", "HC-nope"]) == 1
 
 
-def test_matcher_failure_still_reports_and_notifies_but_records_nothing(harness):
+def test_matcher_failure_still_reports_but_records_nothing(harness):
     harness["matcher_fails"] = True
     assert go() == 1
-    message, report, _ = harness["notes"][-1]
+    message, report = harness["notes"][-1]
     text = report.read_text()
     assert "couldn't finish this time" in text and "does NOT mean" in text
     assert "No new recalls matched" not in text
@@ -169,12 +178,12 @@ def test_matcher_failure_still_reports_and_notifies_but_records_nothing(harness)
 def test_director_failure_shows_every_match_then_only_the_write_up_is_redone(harness):
     harness["director"] = "raise"
     assert go() == 1
-    message, report, urgent = harness["notes"][-1]
+    message, report = harness["notes"][-1]
     text = report.read_text()
     assert text.count("Written by code from the recall text") == 3
     assert "Dreamy brand baby crib" in text  # headline = recall title
     assert config.MEDICINE_STEP in text  # medicine rule holds in fallbacks too
-    assert urgent and "Urgent recall" in message  # severity from the code floor (crib)
+    assert "Urgent recall" in message  # severity from the code floor (crib)
     # Review I2: the matcher's work is kept: recalls are checked, the matches wait for a write-up.
     st = state.load()
     assert state.open_matches() == {} and [v["written"] for v in st["reported"].values()] == [False] * 3
