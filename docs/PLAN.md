@@ -1,273 +1,222 @@
-# Recall Watchdog — Multi-Agent Pipeline · Planning Doc
+# Recall Watchdog — Multi-Agent Pipeline · Design
 
-> **Out of date in places (2026-12-03).** The adversarial-review changes (`docs/ADVERSARIAL_REVIEW.md`, "Status") changed some of what's described here: vehicles now come from the recalls-rappels index and pages (no Transport Canada CSVs); there is one state file, `data/state.json` (no `seen.json` / `open_matches.json`); matches are one list `matches.json` with ids `m1…` (no `pairs.json`, no `food-1` ids); the window is always 90 days (no 7-day overlap); and `recallwatch open`, `receipts` and `clean` were removed. Where this document and the code disagree, the code and README are right.
+_Created 2026-12-03 · v4 (2026-12-03): describes the code as built, after the matching redesign and the adversarial-review simplifications · Same `claude -p` approach as `../news-digest`_
 
-_Created 2026-12-03 · v3 (2026-12-03): Canada only, Markdown report; **data sources checked against the live government feeds** (§5); a scope for today (§0) · Status: ready to build · Same architecture as `../news-digest`_
+## 0. Status and history
 
-## 0. Build today (v1) vs. later
+Built and running end to end. History, all on 2026-12-03:
 
-| Today (v1, end-to-end run) | Later (v1.1+) |
+| Version | What changed |
 |---|---|
-| All 3 sources (§5), the prefilter, 4 parallel judges, risk-analyst, action-writer, Markdown report, notification | The full matching eval set (~200 recalls) and Sonnet vs. Haiku comparison |
-| `confirm_match`, severity floors, `check_action_facts`, the medicine rule | Injection and source-failure eval suites |
-| Unit tests for the parsers, prefilter, floors and fact checks; a **small fixture set of ~10 real recalls** | `--resume-from`, README polish |
-| `add` / `list` commands and your real watchlist | |
+| v1 | Code prefilter + 4 parallel match-judges (one per source group) under the recall-director; Transport Canada vehicle CSVs; `seen.json` state |
+| Receipts | Receipt-reader agent: purchase screenshots → a separate, expiring item list (§5.4) |
+| Matching redesign | The prefilter, brand aliases and match-judges were replaced by **one recall-matcher call** that compares the items with the recalls and must quote each recall word for word. See `CODE_REVIEW.md` §2a |
+| Adversarial review | Bugs, inefficiencies and overkill fixed (`ADVERSARIAL_REVIEW.md`, "Status"): one state file, one match list, vehicles from the recall pages instead of the CSVs, 90-day window, 30-day receipt lookback, pending write-ups, automatic pruning, fewer CLI commands |
 
-Done today means: `uv run recallwatch` gives a correct 90-day report. It's built and tested with the example watchlist; you fill in `config/watchlist.yaml` (or use `recallwatch add`) before your real run. `uv` and `terminal-notifier` are installed with Homebrew (decided 2026-12-03).
-
-**Receipts (v1.1, added 2026-12-03):** put each purchase's Instacart/receipt screenshots into a date folder, `receipts/YYYY-MM-DD[ label]/`. All images in a folder are read together as one purchase, and the folder date is the purchase date. Adding an image makes that folder be re-read, replacing its items. A separate `claude -p` call runs the **receipt-reader** agent. It can `Read` only this run's staged copies (HEIC is converted with `sips`) and saves through `save_receipt`. That schema forbids extra fields, so there's nowhere to put names, addresses, payment details, order numbers or prices. Items go into a separate list (`data/receipt_items.json`) that's merged into each check. Food expires after 183 days and health products after 730 days; everything else never expires. New receipt items trigger the full 90-day window. `recallwatch receipts` (and `list`) show them grouped by purchase date, and `recallwatch promote <id>` copies one into the watchlist.
-
-**Matching redesign (2026-12-03, later):** the code prefilter and the 4 parallel match-judges were replaced by ONE `recall-matcher` call (Sonnet) that reads every item and a compact line per recall and saves only matches, each with a word-for-word quote. Code no longer matches anything; it checks the matcher's output, applies severity floors, and runs the risk-analyst → action-writer step as before. Sections §3.1, §4 (`find_candidates`, `confirm_match`) and §5.4 (prefilter) describe the old design. See docs/CODE_REVIEW.md §2a.
-
-**How v1 differs from the design below (2026-12-03):**
-- `confirm_match`, `severity_floor` and `check_action_facts` aren't separate agent tools. Code applies them **inside `save_stage`**, so agents can't skip them. Code-found matches, severity floors and fact checks are computed before or at save time, which also means fewer agent steps.
-- Agent tools are `find_candidates`, `get_matches`, `get_risk`, `save_stage` and `validate_stage`. Agents have **no** `Read`, `Bash`, `Write` or web tools. The report is rendered by code, not by `render_report`.
-- HTML parsing uses `beautifulsoup4`. Child car-seat and tire recalls come from Transport Canada records on the Health Canada site (category "Child Car Seat" / "Tire"), because they aren't in the vehicle CSVs.
-- Pairs already judged on an earlier run, and recalls that haven't changed since, are skipped (`data/seen.json`).
-
+Still to do (later): the matching eval set and a matcher tripwire (§11; review H2), and the open findings still marked `REVIEW(<id>)` in the code.
 
 ## 1. Goal
 
-You keep a simple **watchlist of things your household owns**: car seats, cribs, strollers, toys, appliances, cars, foods you buy often, over-the-counter medicines and medical devices. When you run it, a **lead agent coordinates specialist subagents** that:
+You keep a **watchlist of things your household owns**: car seats, cribs, strollers, toys, appliances, cars, foods you buy often, over-the-counter medicines and medical devices. Receipt screenshots add the things you buy. When you run it:
 
-1. **Pull every new Canadian recall** from free Government of Canada sources since the last run.
-2. **Match recalls against your watchlist.** Code finds candidates; agents read the recall text and decide whether *your* model, lot or year is affected.
-3. **Rate how urgent each match is**: "stop using now", "do not eat", or just "fix when convenient".
-4. **Write plain-English action steps** for each match: what's wrong, how to check your label, what remedy you get (refund, repair, replacement) and who to contact.
-5. Produce a **Markdown report** and a **notification**. Urgent matches get a loud alert; "no recalls for your 27 items" gets a quiet one.
+1. **Code downloads every Canadian recall** in the window from the government's open data.
+2. **One agent matches recalls against your items**, quoting the recall for every match; code checks every quote.
+3. **Agents rate how urgent each match is** ("stop using now", "do not eat", "fix when convenient") and **write plain-English action steps**: what's wrong, how to check your label, the remedy, who to contact.
+4. Code produces a **Markdown report** and a **notification**. Urgent matches get a sound; "no new recalls matched your 38 items" gets a quiet one.
 
 | Scope | Value |
 |---|---|
 | Audience | Adults (parents and households) |
 | Country | **Canada only** (English feeds) |
-| Output | `output/YYYY-MM-DD.md` |
-| Trigger | On demand: `uv run recallwatch` (suggested once a week), which starts **`claude -p`** |
-| Billing | **Your Claude Code subscription.** No Claude API key. All data sources are free open-government data with no key |
-| Your data | `config/watchlist.yaml`, **gitignored**. Recalls are downloaded in bulk and matched on your computer (§5) |
-| Notification | `terminal-notifier`. Clicking it opens the report |
+| Output | `output/YYYY-MM-DD_HHMMSS.md` and a copy at `output/latest.md` |
+| Trigger | On demand: `recallwatch` (suggested once a week), which starts **`claude -p`** only when there is something to check |
+| Billing | **Your Claude Code subscription.** No Claude API key (`ANTHROPIC_API_KEY` is removed from the environment). All data is free open government data with no key |
+| Your data | `config/watchlist.yaml` and `receipts/`, both **gitignored**. Recalls are downloaded in bulk, so the government never sees what you own |
+| Notification | `terminal-notifier` if installed (click opens the report), otherwise a plain macOS notification |
 
 ### Decisions log
 
 | # | Decision | Choice |
 |---|---|---|
-| 1 | Framework | Same as the other projects: **`claude -p`** + subagents in `.claude/agents/*.md` + a local Python **MCP server** + **hooks** for tracing. No Claude API, no Agent SDK |
-| 2 | Country | **Canada only**: Health Canada, CFIA and Transport Canada recalls |
-| 3 | Sensitive data | **No accounts, email, VINs or allergy info.** The watchlist is a plain file you write, kept out of git. **Receipts (added 2026-12-03):** screenshots in a gitignored folder; the receipt-reader agent reads the whole image (your choice), but only products, sizes, categories, store and date are stored |
-| 4 | Matching | **Code finds candidates, agents judge them, code confirms what it can.** Every match shows its confidence and the quote from the recall that supports it |
-| 5 | Missing vs. false alarms | **Missing a real recall is worse than a false alarm.** Uncertain cases are shown as "Check your label", never silently dropped |
-| 6 | Severity | **Code sets a minimum** from official fields (CFIA Class 1, health-product Type I, car seats); agents can raise severity, never lower it |
-| 7 | Medicine | The report **never tells you to stop a prescription medicine.** It says to talk to a pharmacist or doctor first |
-| 8 | Report | **Markdown only** |
-| 9 | First run | Looks back **90 days** |
-| 10 | Models | **Sonnet** for every agent; the judges move to Haiku only if the eval shows no loss in catching recalls |
-| 11 | Repo | Local git for now, public GitHub repo later; `watchlist.yaml`, `data/`, `runs/`, `output/` gitignored |
+| 1 | Framework | **`claude -p`** + agents in `.claude/agents/*.md` + a local Python **MCP server** + one **hook** (trace). No Claude API, no Agent SDK |
+| 2 | Country | **Canada only**: Health Canada, CFIA and Transport Canada recalls, all from recalls-rappels.canada.ca |
+| 3 | Sensitive data | No accounts, email, VINs or allergy info. Receipts: the receipt-reader reads the whole image, but only products, sizes, categories, store and date are stored |
+| 4 | Matching | **AI only, one call** (recall-matcher, Sonnet), with **no code backstop** (your choice). Code checks that every match names a real item and recall and quotes the recall word for word |
+| 5 | Missing vs. false alarms | **Missing a real recall is worse than a false alarm.** Uncertain cases are `check_label`; near misses are listed in the report |
+| 6 | Severity | **Code sets a minimum** from official fields; agents can raise severity, never lower it |
+| 7 | Medicine | The report **never tells you to stop a medicine** on your own: the first step is always to talk to a pharmacist or doctor |
+| 8 | Orchestration | The **recall-director** (an LLM lead agent) runs the risk-analyst and action-writer. Python could do this; it's kept as a **multi-agent learning goal** |
+| 9 | Report | **Markdown only** |
+| 10 | Window | **90 days**; only new or updated recall versions go to the matcher |
+| 11 | Receipts | Weekly screenshots are expected. A first-time product is checked against recalls from **30 days before its purchase**; food expires after ~6 months, health products after ~2 years |
+| 12 | Models | **Sonnet** for every agent (the `model:` line in each agent file) |
+| 13 | Repo | Local git for now, public GitHub repo later; `watchlist.yaml`, `receipts/`, `data/`, `runs/`, `output/` gitignored |
 
 ---
 
 ## 2. Architecture
 
 ```
-uv run recallwatch  ──►  Python wrapper: loads watchlist, reads data/state.json (last run date),
-                          downloads all recalls in the window (code), runs the prefilter, then runs
-                          │  claude -p --agent recall-director --mcp-config config/mcp.json ...
-                          ▼
-                ┌──────────────────────────┐
-                │  LEAD: recall-director   │  (fixed runbook; delegates via the Agent tool)
-                └────────────┬─────────────┘
-       ┌─────────────────┬───┴──────────────┬───────────────────┐   ① parallel fan-out
-       ▼                 ▼                  ▼                   ▼
-  match-judge       match-judge        match-judge         match-judge
-  (consumer:        (food:             (health:            (vehicles:
-   Health Canada)    CFIA)              Health Canada       Transport Canada,
-                                        drugs/devices/NHP)  incl. car seats & tires)
-   find_candidates → read recall text vs. your item → verdict + evidence quote
-   → confirm_match (code) → save_stage("matches_<group>")
-       └─────────────────┴────────┬─────────┴───────────────────┘
-                                  ▼   validate_stage ✔
-                          ② risk-analyst
-            merge duplicates · severity (≥ code floor)
-            · pick "worth knowing" recalls for your watched categories → risk.json
-                                  ▼   validate_stage ✔
-                          ③ action-writer
-            plain-English steps per match · check_action_facts (code) → report.json
-                                  ▼
-            render_report (code): Markdown → notify (urgent = loud) → open
+recallwatch  ──►  Python (main.cmd_run), inside a run lock:
+  1. receipts: new purchase folders → claude -p receipt-reader (own session) → data/receipt_items.json
+  2. watchlist.yaml + unexpired receipt items
+  3. prepare (code): download the index + pages → severity floors → pick recalls to match
+                     → runs/<run>/ (recalls.json, catalog.jsonl, watchlist.json, meta.json)
+       └─ nothing new and no new items? skip step 4a (no Claude usage)
+  4a. claude -p --agent recall-matcher   (one call; catalog via stdin)
+        known items × new recalls, new items × their lookback
+        → save_stage("matches"): matches + quotes, near misses, watched-category tags
+  4b. finish_matching (code): drop matches already written up, add pending write-ups,
+        province flags, worth-knowing candidates → matches.json
+       └─ nothing to write up? skip step 4c
+  4c. claude -p --agent recall-director
+        ├─ risk-analyst  → save_stage("risk")    severity ≥ code floor, worth-knowing picks
+        │      validate_stage ✔ (retry once)
+        └─ action-writer → save_stage("report")  fact-checked action steps
+               validate_stage ✔ (retry once)
+  5. render (code): report.md.j2 → output/ → data/state.json → notify → prune old runs
 ```
 
 ### Design principles
-- **The lead coordinates and doesn't judge recalls.** It runs `prompts/director_runbook.md`, checks each stage with `validate_stage` and retries a failed stage **once** with the error.
-- **Typed handoffs, not chat.** Each subagent saves with `save_stage`, which checks a **Pydantic schema** first.
-- **Least privilege.** No subagent has `Bash`, `Write`, `Edit`, `WebFetch` or `WebSearch`. Recall text is **untrusted input**.
-- **Privacy by design.** Recalls are pulled **in bulk by date** and matched on your computer. Agencies never see what you own. 
-- **Code does the repeatable and checkable work.** Fetching, normalizing, fuzzy prefiltering, exact model/UPC/lot matching, severity floors, fact checks on action steps and rendering are plain Python. Agents only do the judgment calls (reading messy "affected products" text) and the writing.
-- **Each source fails on its own.** If one source is down, the report says so at the top ("Transport Canada recalls couldn't be checked this time") instead of looking like "no recalls".
+- **Code does facts, agents do judgment.** Downloading, parsing, severity floors, quote and fact checks, ids, province flags, rendering and state are plain Python. Agents only match, rate and write.
+- **Typed handoffs, not chat.** Agents save with `save_stage`, which checks a Pydantic schema and the cross-record rules (`stages.py`); errors go back to the agent to fix.
+- **Least privilege.** No agent has `Bash`, `Write`, `Edit`, `WebFetch` or `WebSearch`. Only the receipt-reader has `Read`, scoped to this run's staged images. Recall text is **untrusted input**.
+- **Frozen run folder.** Agents never fetch anything; they read the run folder through MCP tools, so a slow site can't stall an agent and every run can be replayed.
+- **Never a false "no recalls".** A failed download or matching step says so at the top of the report. A match the agents couldn't write up is still shown, with text taken from the recall.
+- **Cheap quiet weeks.** Recall versions already checked are never sent again, so a week with nothing new uses no Claude usage at all.
 
 ---
 
 ## 3. Agents
 
-| Agent | Model | Tools | Input → Output |
+| Agent | Session | Tools | Input → Output |
 |---|---|---|---|
-| **recall-director** (lead) | Sonnet | `Agent`, `validate_stage`, `Read` | Runbook → coordinates the run |
-| **match-judge** ×4, in parallel | Sonnet | `find_candidates`, `confirm_match`, `save_stage`, `Read` | Source group → `matches_<group>.json` |
-| **risk-analyst** | Sonnet | `severity_floor`, `save_stage`, `Read` | 4 match files → `risk.json` |
-| **action-writer** | Sonnet | `check_action_facts`, `save_stage`, `render_report`, `Read` | `risk.json` → `report.json` → Markdown |
+| **receipt-reader** | its own `claude -p` | `Read` (staged images only), `save_receipt`, `receipts_status` | Purchase screenshots → products per purchase |
+| **recall-matcher** | its own `claude -p` | `recall_details`, `save_stage` | Items + compact catalog (stdin) → `matches_agent.json` |
+| **recall-director** (lead) | `claude -p` | `Agent`, `validate_stage` | Runbook → runs the next two, retries a failed stage once |
+| **risk-analyst** | director's subagent | `get_matches`, `save_stage` | Matches + floors + candidates → `risk.json` |
+| **action-writer** | director's subagent | `get_risk`, `save_stage` | Risk entries + full recall details → `report.json` |
 
-### 3.1 match-judge (one definition, run four times in parallel)
-- Calls `find_candidates(group)`. Code returns **pairs of (watchlist item, recall)** that passed the prefilter (§5.4), plus the full recall text: product, affected models, UPCs, lot codes, "best before" dates, dates sold, hazard and what to do.
-- For each pair, reads the recall and decides:
-  - ✅ `confirmed`: your item's model, UPC or lot appears in the affected list, **or** the recall covers the whole product line and your item is in it.
-  - 🟠 `likely`: the brand and product match and the details fit (e.g. sold in the dates you bought it), but your watchlist doesn't have the model number to confirm.
-  - 🔍 `check_label`: the same brand and a similar product, but the recall is for specific models, sizes or codes you need to check. The report tells you where to find the label.
-  - ❌ `no_match`: a different product (e.g. the same brand but a recall for its bottles when you own its stroller). A reason is always given and logged.
-- **Evidence:** each verdict except `no_match` must include a **word-for-word quote** from the recall.
-- Calls `confirm_match(pair_id)`. Code looks for your exact model number, UPC or lot code in the recall text. If it finds one, the verdict becomes `confirmed (code-verified)`. If the agent said `no_match` but code found an exact code, **the code wins** and the pair is raised to `check_label` for a human to look at.
-- **Food group:** CFIA recalls are often by brand + size + UPC + best-before date, and often distributed only in some provinces. The judge notes the provinces; your province is in the watchlist (§5.3), so a recall outside it becomes `check_label` ("sold in Quebec only"), not dropped.
-- **Vehicles group:** Transport Canada records list make, model and year ranges, so the judge mostly checks details in the notice ("only vehicles with the 2.0L engine", "built between …").
+### 3.1 recall-matcher
+- Reads the household, the items and one compact JSON line per recall (title, agency category, code floor, brands, up to 15 product rows with UPCs/models/codes, vehicle make/model → years, provinces). When some items are new, items come in two lists: **known items** are compared only with recalls marked `"new": true`; **new items** with every recall.
+- Calls `recall_details` for recalls the compact line doesn't settle (an engine size, a best-before range, summary-only recalls).
+- Verdicts: ✅ `confirmed` (model/UPC/lot found, or the whole line is recalled), 🟠 `likely` (same product, details fit, no code to confirm; vehicles with matching make/model/year), 🔍 `check_label` (limited to codes, sizes or dates on your label; sold only elsewhere; or unsure). A non-match isn't listed.
+- **Evidence:** every match quotes the recall word for word (checked in code against the recall's fields).
+- **Near misses** (`ruled_out`, up to 60) are shown collapsed in the report so a wrong "not mine" can be spotted.
+- **Watched categories:** tags urgent/high recalls that belong to one of your free-text `watch_categories` (up to 60); code turns them into "worth knowing" candidates.
 
 ### 3.2 risk-analyst
-1. **Merges duplicates.** A company can update or expand an earlier recall. Those become one entry with all notices listed.
-2. **Severity**, with a code floor from `severity_floor(recall)`:
+1. **Groups matches** into entries: one per item per problem (an original recall and its update can share one).
+2. **Severity**, never below the code floor (`severity.py`):
 
    | Level | Meaning | Code floor triggers |
    |---|---|---|
-   | 🔴 **Urgent** | Stop using / don't eat / don't drive now | CFIA **Class 1** (health hazard classification); health products **Type I**; any **child car seat**, crib, bassinet or infant sleep product; consumer hazards of death, choking, strangulation, suffocation, fire or burn; vehicle notices saying not to drive or to park outside |
-   | 🟠 **High** | Stop using until fixed; remedy available | CFIA Class 2; health products Type II; other consumer injury hazards; vehicle airbags, brakes, steering, fuel leaks, fire |
-   | 🟡 **Medium** | Get it fixed when convenient | CFIA Class 3; health products Type III; other vehicle recalls |
-   | ⚪ **Info** | Only "worth knowing" items (not your exact product) | — |
+   | 🔴 **Urgent** | Stop using / don't eat / don't drive now | CFIA **Class 1**; health products **Type I**; child car and booster seats; consumer infant products; consumer choking, strangulation, suffocation, entrapment, lead or magnet/button-battery hazards; vehicle notices saying not to drive or to park outside |
+   | 🟠 **High** | Stop using until fixed | CFIA Class 2; health products Type II; consumer fire, burn, electric-shock or cut hazards; vehicle airbags, brakes, steering, fuel, seat belts, wheels/tires and similar systems |
+   | 🟡 **Medium** | Fix when convenient | CFIA Class 3; health products Type III; any other consumer or vehicle recall |
 
-   The agent can raise a level (e.g. "this is a high chair and you listed kids under 3") but **never lower it below the floor**. Each level comes with a one-line reason.
-3. **"Worth knowing" section.** Picks up to 5 **urgent or high** recalls that aren't matches but fall in categories you chose to watch (`watch_categories`, e.g. `infant_products`, `car_seats`).
-4. Saves `risk.json`, sorted by severity.
+   Consumer hazards are searched only in the notice's own title, category, issue and instructions (not page boilerplate). The agent may raise a level (e.g. an infant product and kids under 3), never lower it.
+3. **Worth knowing:** picks up to 5 urgent/high candidates (recalls in a watched category that aren't your items and weren't shown before).
 
 ### 3.3 action-writer
-For each match, writes:
-- **What's wrong** (1–2 sentences, from the recall's hazard text).
-- **Is mine affected?** How to check: where the model number, UPC or lot code is printed (from the recall when given, otherwise "on the label or bottom of the product"), and the exact codes to compare.
-- **What to do now:** stop using, don't eat, return to the store, etc., exactly as the notice says.
-- **The remedy:** refund, repair kit, replacement or free dealer repair.
-- **Contact:** the company's phone number and website, and the official recall page link.
-- **Medicine rule:** for any drug or natural health product recall, the first step is always "**Talk to your pharmacist or doctor before you stop taking it.**" `check_action_facts` enforces this in code.
-- Calls `check_action_facts(text, recall_id)`. Every **phone number, URL, model number, UPC, lot code, date and dollar amount** in the text must appear in the recall record. URLs must be on an allowlist (`canada.ca` and its subdomains, `recalls-rappels.canada.ca`, `tc.canada.ca`, `inspection.canada.ca`, or a company domain the recall itself gives). It then calls `render_report`.
+For each entry: a headline, **what's wrong**, **is mine affected?** (where the code is printed and the exact codes to compare; for vehicles, a VIN check), **what to do now** (2–4 steps from the notice), the **remedy**, and contact phone/link (only values from the recall). Plus a one-sentence note per worth-knowing pick.
+- **Facts only from the recall and the item** (`facts.check`): every phone number, link, dollar amount and 3+ digit number must appear there. Links must be on `config/url_allowlist.txt` or a domain the recall mentions.
+- **Medicine rule:** for drug and natural-health recalls the first step is exactly "Talk to your pharmacist or doctor before you stop taking it.", and no other text may add "stop taking", "discontinue", "throw away"… unless the recall itself says it.
+
+### 3.4 receipt-reader
+Reads all screenshots of one purchase together (overlapping screenshots list an item once) and saves brand, product, size, category, store and date per purchase. The schema rejects any other field, so names, addresses, payment details, order numbers and prices have nowhere to go.
 
 ---
 
 ## 4. Custom tools (local MCP server, `src/recallwatch/mcp_server.py`)
 
-A stdio **MCPServer** (mcp 2.x) server started by `claude -p --mcp-config config/mcp.json --strict-mcp-config`. Tools appear as `mcp__recallwatch__<tool>`.
+A stdio `MCPServer` (mcp 2.x), started by each `claude -p --mcp-config runs/<run>/mcp.json --strict-mcp-config`. It loads the run folder once per session. Tools appear as `mcp__recallwatch__<tool>`.
 
-| Tool | Who uses it | What it does |
+| Tool | Used by | What it does |
 |---|---|---|
-| `find_candidates(group)` | match-judge | Reads the group's recalls already downloaded by the wrapper and the prefilter's pairs (§5.4); returns candidate pairs with recall text |
-| `confirm_match(pair_id)` | match-judge | Looks for the item's exact model, UPC or lot code in the recall text (normalized: no spaces or dashes, same case); returns `found` + location |
-| `severity_floor(recall_id)` | risk-analyst | The minimum severity from official fields (§3.2 table) |
-| `check_action_facts(text, recall_id)` | action-writer, lead | Phone numbers, URLs, codes, dates and amounts must come from the recall; URL allowlist; medicine rule |
-| `save_stage(stage, json)` | all subagents | Pydantic check, then writes `runs/<run>/<stage>.json` |
-| `validate_stage(stage)` | lead | Re-checks a saved stage: schema, evidence quotes present, severity ≥ floor, all source groups reported |
-| `render_report()` | action-writer | `report.json` → Markdown via a Jinja template |
+| `recall_details(recall_ids)` | matcher | Full details for a few recalls, within a 20k-character budget (larger tool results become files agents can't read) |
+| `get_matches()` | risk-analyst | Matches with each recall's floor, household facts, worth-knowing candidates and the limit |
+| `get_risk()` | action-writer | Risk entries with full recall details, phones, and whether the medicine rule applies |
+| `save_stage(stage, data)` | matcher, risk-analyst, action-writer | Validates and saves `matches` / `risk` / `report`; returns field errors to fix |
+| `validate_stage(stage)` | director (and `main` directly) | Is a stage saved and still consistent with the stages before it? |
+| `save_receipt(receipt_id, data)` | receipt-reader | Validates and stores one purchase's products |
+| `receipts_status()` | receipt-reader | Which staged purchases are still unsaved |
 
-Permissions (CLI flags, as in news-digest):
-- `--permission-mode dontAsk`
-- `--allowedTools "mcp__recallwatch__*" Agent "Read(./runs/**)"`
-- `--disallowedTools Bash Write Edit WebFetch WebSearch "Agent(fork)"`
-- Subagents' frontmatter `tools:` lists don't include `Agent`, so only the director can start other agents.
-
-Agents **can't read the watchlist file directly**. They only see the items that `find_candidates` pairs with a recall.
+Permissions (`run.py`): `--permission-mode dontAsk`, explicit `--allowedTools` per session (above), and `--disallowedTools Bash Write Edit MultiEdit NotebookEdit WebFetch WebSearch Read Glob Grep` (plus `Agent`/`Task` for the matcher and receipt-reader). Agents **can't read the watchlist file**; they see items only through the prompt and tools.
 
 ---
 
-## 5. Data sources (Canada, all free open data, **checked 2026-12-03**)
+## 5. Data
 
-Requests use a generic User-Agent that names the project and its public repo URL, never a personal email address. **Everything is downloaded the same way whatever you own**, so the government never learns what's on your watchlist.
+### 5.1 Recalls: recalls-rappels.canada.ca (checked 2026-12-03)
 
-### 5.1 Health Canada + CFIA: "Recalls and Safety Alerts"
+Requests use a generic User-Agent, never a personal email address. **Everything is downloaded the same way whatever you own.**
 
-| Group | `Organization` value in the data | Classification |
-|---|---|---|
-| **Consumer** | `Consumer product safety` | — (severity from the hazard text) |
-| **Food** | `CFIA` | `Class 1` / `Class 2` / `Class 3` |
-| **Health** | `Drugs and health products`, `Medical devices`, `Marketed health products` | `Type I` / `Type II` / `Type III` |
+1. **Index file** (~16 MB, ~34,000 recalls): `…/opendata-donneesouvertes/HCRSAMOpenData.json`, with `NID`, `Title`, `URL`, `Organization`, `Category`, `Recall class`, `Last updated` and summary fields. Fetched once per run with a **conditional GET** (`ETag`/`Last-Modified`), so an unchanged index isn't downloaded again; cached for 6 hours. Recalls are selected by `Last updated`.
 
-Two steps:
-1. **Index file** (one download, ~16 MB, updated continually): `recalls-rappels.canada.ca/sites/default/files/opendata-donneesouvertes/HCRSAMOpenData.json`. A list of ~34,000 recalls with `NID`, `Title`, `URL`, `Organization`, `Product`, `Issue`, `What you should do` (often empty), `Category`, `Recall class`, `Last updated`, `Archived`. The window is selected by `Last updated`. Transport Canada records also appear here; they're skipped, because §5.2 has better vehicle data.
-2. **Detail page for every recall in the window** (`URL` field, HTML). The index has **no UPCs, model numbers, lot codes or provinces**, so the code parses each page's sections: *Brand(s)*, *Affected products* table (Brand, Product, Format/size, **UPC**, **Code**: e.g. best-before or lot), *What to do*, *Distribution* (provinces), *Original published date*, *Recall date*, *Recalling firm*, *Recall class*, *Identification number*, and contact phone numbers.
-   - Pages are fetched at about 1 per second and **cached by `NID`**, so only new or updated recalls are fetched on later runs. The first 90-day run fetches a few hundred pages (a few minutes, once).
-   - If a page's layout changes and parsing fails, the recall is still kept with its index fields and marked "details unavailable", so it's never silently dropped.
+   | Group | `Organization` | Classification |
+   |---|---|---|
+   | Consumer | `Consumer product safety` | — (severity from the hazard text) |
+   | Food | `CFIA` | `Class 1` / `2` / `3` |
+   | Health | `Drugs and health products`, `Medical devices`, `Marketed health products`, `Controlled substances and cannabis` | `Type I` / `II` / `III` |
+   | Vehicles | `TC` (vehicles, child car and booster seats, tires) | — |
 
-### 5.2 Transport Canada: Vehicle Recalls Database
+2. **Detail page for every recall in the window.** The index has no UPCs, models, lot codes or provinces, so each page is parsed (`sources/hc.py`): *Brand(s)*, the *Affected products* table (UPC, model, code/lot/best-before columns), *Issue*, *What to do*, *Distribution* (provinces), dates, class, phone numbers. **Transport Canada pages** list `YEAR | MAKE | MODEL, …`, which becomes vehicle rows (134 of 138 recalls in the old Transport Canada CSV were also here, with identical rows; the CSV path was removed).
+   - Pages are fetched at ~1 per second and cached by `NID` + last-updated date. The first 90-day run fetches ~435 pages (a few minutes, once).
+   - A page that can't be fetched or parsed keeps the recall with its index fields ("details unavailable"). If more than 20% fail, the download counts as failed and the report says so.
 
-| File | Updated | Used for |
-|---|---|---|
-| `opendatatc.tc.canada.ca/vrdb_60days_daily.csv` | Daily | Every run (last 60 days) |
-| `opendatatc.tc.canada.ca/vrdb_full_monthly.csv` | Monthly | First run only, to cover days 61–90 |
-
-Each row is one recall × make × model × year: `RECALL_NUMBER_NUM`, `YEAR`, `MAKE_NAME_NM`, `MODEL_NAME_NM`, `CATEGORY_ETXT` (Car, SUV, Light Truck & Van, Equipment…), `SYSTEM_TYPE_ETXT` (Engine, Brakes, Air bags…), `NOTIFICATION_TYPE_ETXT`, `COMMENT_ETXT` (full English text with *Issue*, *Safety Risk*, *Corrective Actions*), `RECALL_DATE_DTE`, `LAST_UPDATE_DATE`, `MANUFACTURER_NAME_NM`. Rows are grouped by recall number.
-
-**Child car seats:** to be confirmed while building. They're expected under a child-restraint or `Equipment` category in the Transport Canada files; Health Canada consumer recalls also cover some infant products. Whichever has them is matched, and car-seat recalls get the Urgent floor.
-
-### 5.3 The watchlist (`config/watchlist.yaml`, gitignored; `watchlist.example.yaml` is committed)
+### 5.2 The watchlist (`config/watchlist.yaml`, gitignored; `watchlist.example.yaml` is committed)
 ```yaml
 household:
-  province: ON                  # used only to flag food recalls distributed elsewhere
-  kids_under_3: true            # raises severity for infant products
-watch_categories: [infant_products, car_seats]
+  province: "ON"                # flags food recalls distributed only elsewhere
+  kids_under_3: true            # lets the risk-analyst raise infant-product severity
+watch_categories: [infant products, car seats, toys]   # free text; the matcher decides what belongs
 
 items:
   - category: car_seat
-    brand: Graco
-    product: 4Ever DLX 4-in-1
-    model: "2074608"            # optional but makes matches "confirmed"
-    bought: 2024
-  - category: food
-    brand: President's Choice
-    product: frozen mango chunks
-  - category: medicine
-    brand: Children's Tylenol
-    product: oral suspension
+    brand: Britax
+    product: B-Safe Gen2 infant car seat
+    bought: 2022                # optional: model, upc and lot make matches "confirmed"
   - category: vehicle
     make: Honda
     model: CR-V
     year: 2021
 ```
-- `uv run recallwatch add` asks a few questions and appends an item. `uv run recallwatch list` shows the watchlist. Both are plain code, with no agent.
-- Every item has a code-generated `item_id`; agents only see the item fields needed for matching.
+- `recallwatch add` asks a few questions and appends an item; `recallwatch list` shows the watchlist and the receipt items. Both are plain code.
+- Every item gets a code-generated `item_id` (a hash of its identifying fields).
 
-### 5.4 Prefilter (code, `match.py`, unit-tested)
-- Normalizes brand names (lowercase, strip "Inc.", "Ltd.", "®", punctuation, accents) and uses an **alias table** (`config/brand_aliases.yaml`, e.g. "President's Choice" ↔ "PC" ↔ "Loblaw").
-- A pair becomes a candidate if **any** of: fuzzy brand score ≥ 85 (`rapidfuzz`) against the company, brand, title or product text; the exact model or UPC appears anywhere; for food, the product words overlap strongly; for vehicles, make + model match and your year is in the range. Watch-category hits go to "worth knowing", not to matches. Matching uses the parsed *Affected products* table and the free text; UPCs are compared digits-only (the site prints them with spaces, e.g. `0 60383 02484 0`).
-- The prefilter is deliberately **loose**: the agents remove false positives, and the eval measures how many real recalls the prefilter misses (target: none).
+### 5.3 What gets matched (`pipeline.select_to_match`)
+- The download window is **90 days**, or further back if the last complete download is older (a failed download's days are fetched again).
+- A recall goes to the matcher if its **version** (last-updated date, plus `|summary` when only the index summary was available) hasn't been checked yet; then every item is compared with it.
+- If some items are **new**, already-checked recalls in their lookback are sent too, marked so only the new items are compared with them. Lookback: 30 days before the purchase date for a receipt item, the full 90 days for a watchlist item.
+- A summary-only recall counts as checked after 3 runs; if its page loads later, it's matched again with full details.
 
-### 5.5 Windows and state
-- **First run** looks back **90 days** (`--since` overrides).
-- Health Canada/CFIA records are selected by `Last updated`; Transport Canada by `LAST_UPDATE_DATE`.
-- Later runs fetch from the last successful run, minus a **7-day overlap** in case a notice is published or updated late. Already-reported recalls are skipped using `data/seen.json` (an **updated** notice for a reported recall is shown again, marked "Updated").
+### 5.4 Receipts (`receipts/`, gitignored)
+Each purchase is a folder named with its date (`receipts/2026-11-20/`, `receipts/2026-11-27 costco/`); loose images also work. A purchase is read once (identified by a hash of its images; hashes are cached by size and modification time). Adding a screenshot re-reads the folder and replaces its items. HEIC is converted with `sips`. Staged copies are deleted after reading. Items live in `data/receipt_items.json`, are merged into each run (one item per product, latest purchase), and expire by category. `recallwatch promote <id>` copies one into the watchlist.
+
+### 5.5 State (`data/state.json`)
+One file: the last complete download per source, item ids ever checked, checked recall versions, summary-only tries, every reported match (written up and open, dismissed, or **pending** when its write-up failed) and worth-knowing notes already shown. Older `state.json` + `seen.json` + `open_matches.json` files are migrated on first load (kept as `*.bak`). `data/run.lock` (an OS `flock`) allows one run at a time; `dismiss` takes it too.
 
 ---
 
 ## 6. Data contracts (`src/recallwatch/schemas.py`, Pydantic v2)
 
 ```python
-class Recall:              # normalized, written by code to runs/<run>/recalls_<group>.json
-    recall_id, publisher: Literal["HC","CFIA","TC"], group, published, last_updated, updated: bool, title, company,
-    details_available: bool,   # False if the detail page couldn't be parsed
-    products: list[{brand, name, size, models: list[str], upcs: list[str], codes: list[str]}],
-    hazard, what_to_do, provinces: list[str] | None, contact: {phone, url}, official_url,
-    official_class: str | None,   # CFIA "Class 1/2/3", health products "Type I/II/III"
-    vehicle: {make, model, years: list[int], component} | None, raw_text
-
-class MatchVerdict:        # matches_<group>.json → list
-    pair_id, item_id, recall_id,
-    verdict: Literal["confirmed","likely","check_label","no_match"],
-    code_verified: bool, evidence_quote: str | None, reason
-
-class RiskEntry:           # risk.json → matches + worth_knowing
-    entry_id, recall_ids: list, item_id | None, verdict, severity: Literal["urgent","high","medium","info"],
-    severity_floor, severity_reason
-
-class ReportEntry:         # report.json
-    entry_id, severity, headline, whats_wrong, is_mine_affected, what_to_do_now: list[str],
-    remedy, contact: {phone, url}, official_urls: list[str], evidence_quote
-    # + report-level: run_window, items_checked, sources_ok: dict[publisher, bool], no_match_count
+Recall        # recall_id "HC-<NID>", publisher HC|CFIA|TC, group consumer|food|health|vehicles, title, url,
+              # category, company, brands, issue, what_to_do, products[{brand,name,size,upcs,models,codes}],
+              # affected_text, provinces, phones, official_class, vehicles[{make,model,year}], published,
+              # last_updated, details_available, raw_text, severity_floor, floor_reason
+Item          # category, brand, product, model, upc, lot, make, year, bought, size, source watchlist|receipt,
+              # purchased, item_id
+AgentMatchesStage   # the matcher's save: matches[{item_id, recall_id, verdict, evidence_quote, reason}],
+                    # ruled_out[{item_id, recall_id, reason}], worth_knowing[{recall_id, category, reason}]
+Match         # matches.json, written by code: id "m1", item_id, recall_id, verdict, evidence_quote, reason,
+              # outside_province, updated
+RiskStage     # entries[{entry_id, match_ids, severity urgent|high|medium, severity_reason}],
+              # worth_knowing[{recall_id, severity urgent|high, reason}]
+ReportStage   # entries[{entry_id, headline, whats_wrong, is_mine_affected, what_to_do_now[],
+              # remedy, contact_phone, contact_url}], worth_knowing[{recall_id, headline, summary}]
+ReceiptStage  # is_receipt, purchase_date, store, items[{category, brand, product, size}] (extra fields forbidden)
 ```
 
 ---
@@ -276,77 +225,67 @@ class ReportEntry:         # report.json
 
 | Layer | Type | Checks |
 |---|---|---|
-| 1. Normalization | Code | Every record has an ID, date, publisher and official URL; bad records logged, not dropped silently |
-| 2. Loose prefilter | Code | Fuzzy brand + exact model/UPC + vehicle year range + category; measured for misses in evals |
-| 3. Agent verdict + evidence | LLM | A verdict for every pair; a word-for-word evidence quote for every non-`no_match` |
-| 4. `confirm_match` | Code | Exact code found → `confirmed (code-verified)`; agent `no_match` overridden to `check_label` when an exact code is found |
-| 5. Severity floor | Code | Agents can only raise severity |
-| 6. `check_action_facts` | Code | Phone numbers, URLs, codes, dates and amounts must come from the recall; URL allowlist; medicine rule |
-| 7. Coverage gate | Lead + harness | All 4 groups reported; a failed source is shown as a **warning at the top**, never as "no recalls" |
-| 8. Disclaimer | Template | "This is a helper, not an official notice. Always check the official recall page at recalls-rappels.canada.ca or Transport Canada." on every report |
+| 1. Parsing | Code | Every recall kept; a page that fails is "details unavailable", never dropped; >20% failures = failed download |
+| 2. Matcher output | Code | Real item and recall ids, no duplicates, quote word for word in the recall, watched categories real |
+| 3. Severity floor | Code | Risk entries and worth-knowing picks can't go below the floor |
+| 4. Coverage | Code | Every match in exactly one risk entry; one report entry per risk entry; stale stages detected (`validate_stage`) |
+| 5. Fact check | Code | Phones, links, amounts and numbers must come from the recall or the item; URL allowlist |
+| 6. Medicine rule | Code | Required first step; no unsupported stop/discard wording |
+| 7. Fallback cards | Code | Any match without agent text is shown from the recall's own fields (with the medicine step) |
+| 8. Warnings + disclaimer | Template | Failed download/matching/write-up said at the top; "This is a helper, not an official notice" on every report |
 
 ---
 
-## 8. Report design (Markdown)
-
-`output/YYYY-MM-DD.md`, readable in a terminal, any Markdown viewer, or pasted into notes:
+## 8. Report design (Markdown, `templates/report.md.j2`)
 
 ```markdown
 # Recall Watchdog — 2026-12-03
-Recalls from 2026-11-26 to 2026-12-03 · 27 items checked · 61 new recalls
-Sources: ✅ Health Canada · ✅ CFIA · ✅ Transport Canada
+Recalls from 2026-09-04 to 2026-12-03 · 38 items checked · 435 recalls in the window
+Sources: ✅ Health Canada / CFIA / Transport Canada
 
-**🔴 1 urgent · 🟠 1 high · 🔍 2 to check**
+**🔴 1 urgent · 🔍 1 to check · 📌 2 still open**
 
-## 🔴 URGENT — Graco 4Ever DLX car seat
-**Your item:** Graco 4Ever DLX 4-in-1 (model 2074608) · ✅ Confirmed (model number found in the recall)
+## 🔴 URGENT — Britax B-Safe car seats: carry handle can detach
+**Your item:** Britax B-Safe Gen2 infant car seat · ✅ Confirmed
+**What's wrong:** … **Is mine affected?** … **What to do now** - [ ] … **Remedy:** … **Contact:** …
+**Official notice:** [link]
+<details><summary>Why we think this matches</summary> verdict, quote, severity reason </details>
 
-**What's wrong:** …
-**Is mine affected?** Check the white label on the back of the seat. Affected models: `2074608`, `2074609`.
-**What to do now**
-- [ ] …
-**Remedy:** …
-**Contact:** 1-800-… · company site · [Official recall notice](https://recalls-rappels.canada.ca/…)
-
-<details><summary>Why we think this matches</summary> … evidence quote … </details>
-
----
+## 📌 Still open (reported earlier)            ← until `recallwatch dismiss RECALL_ID [ITEM_ID]`
+<details><summary>Looked at and ruled out (n)</summary> near misses </details>
 ## Worth knowing (your watched categories)
-…
----
 _This is a helper, not an official notice. …_
 ```
 
-- Cards are sorted by severity. Codes to compare are in `code` formatting so they stand out.
-- **No matches:** a short report: "✅ No recalls matched your 27 items this week. We checked 61 new recalls from Health Canada, CFIA and Transport Canada."
-- **Notification:** urgent → sound + "🔴 Urgent recall: Graco car seat"; otherwise a quiet summary. Clicking opens the `.md` file in your default Markdown app.
+- Cards are sorted by severity; "📍 sold outside your province" and "🔄 Updated recall" flags are added by code.
+- **No new matches:** "✅ No new recalls matched your N items", with how many recalls were checked.
+- **Notification:** urgent → sound + "🔴 Urgent recall: <item>"; otherwise a quiet summary.
 
 ---
 
-## 9. Runner: Python wrapper + `claude -p`
+## 9. Runner and code layout
 
 ```
-main.py         CLI: run (default) | add | list | --since YYYY-MM-DD | --group <g> | --dry-run | --resume-from <stage>
-run.py          builds and launches claude -p; parses stream-json events
-mcp_server.py   FastMCP server (§4)
-sources/        hc_index.py (JSON index), hc_detail.py (detail-page parser + NID cache), tc_vehicles.py (daily + monthly CSV) — tests on saved real pages and files
-match.py        normalization, aliases, prefilter, confirm_match
-severity.py     severity floors
-facts.py        check_action_facts
-watchlist.py    load/validate/add/list (Pydantic)
-schemas.py      contracts (§6)
-render.py       Markdown rendering
-notify.py       terminal-notifier + open
-state.py        data/state.json (last run), data/seen.json (recall IDs + last-updated dates)
-hooks/trace.py  hook script → runs/<run>/trace.jsonl
+main.py         CLI: run (default) [--since D (debug, records nothing)] [--dry-run] [--no-open] [--no-receipts]
+                | add | list | promote ITEM_ID | dismiss RECALL_ID [ITEM_ID]; the run orchestrator
+pipeline.py     prepare, select_to_match, finish_matching, record, snapshot_open, clean (code steps)
+run.py          builds and launches the three claude -p sessions; stream-json logs (redacted), timeout
+catalog.py      the matcher's compact catalog and prompt
+mcp_server.py   the MCP tools (§4); stages.py: what agents read and the checks on what they save
+sources/hc.py   index + detail-page parser (all agencies) with caches
+severity.py     floors · facts.py fact checks and medicine rule · match.py province flag, worth-knowing picks
+watchlist.py    load/validate/add/list · receipts.py receipt folders, staging, storage, expiry
+render.py       report context, Markdown, notification text · notify.py macOS notification
+state.py        data/state.json, migration, run lock · trace_hook.py SubagentStop hook → trace.jsonl
+schemas.py      contracts (§6) · config.py paths (RECALLWATCH_HOME moves data/runs/output) and settings
 ```
 
-The command is the same shape as news-digest §9: `env -u ANTHROPIC_API_KEY`, `--agent recall-director`, `--strict-mcp-config`, `dontAsk`, the allow and deny lists above, `--max-budget-usd 2`, `--output-format stream-json --verbose`. It never uses `--bare`.
+The `claude -p` command: no `ANTHROPIC_API_KEY`, `--agent <name>`, `--model` from the agent's `model:` line, `--strict-mcp-config`, `dontAsk`, the allow and deny lists, `--max-budget-usd 2`, `--output-format stream-json --verbose`, a 25-minute watchdog.
 
-- **Before `claude -p` starts**, the wrapper downloads all sources in code and writes `recalls_<group>.json` and the candidate pairs. A slow source never stalls an agent, and every run can be replayed.
-- **Short-circuit:** if the prefilter finds **zero candidates and no "worth knowing" items**, the wrapper skips `claude -p` and writes the "no matches" report directly. That uses none of your Claude usage.
-- **State is updated only after a successful run**, so a failed run's window is checked again next time.
-- **Runtime:** Python 3.12 via `uv`. Dependencies: `mcp`, `pydantic`, `httpx`, `selectolax` (HTML parsing), `rapidfuzz`, `pyyaml`, `jinja2`.
+- **Short-circuits:** no new recall versions and no new items → no matcher call; nothing to write up and no worth-knowing candidates → no director call.
+- **State:** saved whenever matching finished, even if the download partly failed or the write-up failed (unwritten matches become pending and only the write-up is redone). Nothing is saved after a failed matching call, a `--since` run or a dry run.
+- **Pruning:** run folders and cached pages older than `[runs] keep_days` (90) are deleted after every run.
+- **Runtime:** Python 3.12 (`.venv` + `pip install -e .`, or `uv`). Dependencies: `mcp`, `pydantic`, `httpx`, `beautifulsoup4`, `pyyaml`, `jinja2`.
 
 ---
 
@@ -354,101 +293,53 @@ The command is the same shape as news-digest §9: `env -u ANTHROPIC_API_KEY`, `-
 
 ```
 recall-watchdog/
-├── docs/PLAN.md
-├── pyproject.toml                       ← entry points `recallwatch`, `recallwatch-eval`
+├── README.md · pyproject.toml           ← entry point `recallwatch`
+├── docs/                                ← this plan, use cases, sequence diagrams, reviews
 ├── .claude/
-│   ├── settings.json                    ← hooks only
-│   └── agents/ (recall-director, match-judge, risk-analyst, action-writer).md
+│   ├── settings.json                    ← the SubagentStop trace hook
+│   └── agents/ (recall-matcher, recall-director, risk-analyst, action-writer, receipt-reader).md
 ├── prompts/director_runbook.md
-├── config/
-│   ├── mcp.json
-│   ├── pipeline.toml                    ← models, windows, budget
-│   ├── watchlist.example.yaml           ← committed
-│   ├── watchlist.yaml                   ← YOUR items (gitignored)
-│   ├── brand_aliases.yaml
-│   └── url_allowlist.txt
+├── config/ (pipeline.toml, url_allowlist.txt, watchlist.example.yaml, watchlist.yaml ← gitignored)
 ├── src/recallwatch/                     ← §9
 ├── templates/report.md.j2
-├── data/ (state.json, seen.json, cache/) ← gitignored
-├── evals/
-├── tests/
-├── runs/<run>/                         ← gitignored
+├── tests/ (+ fixtures: real recall pages, real Instacart screenshots)
+├── receipts/                            ← your screenshots (gitignored)
+├── data/ (state.json, receipt_items.json, receipts_index.json, cache/) ← gitignored
+├── runs/<run>/                          ← gitignored
 └── output/                              ← gitignored
 ```
 
+A run folder holds `meta.json` (counts, sources, costs), `recalls.json`, `catalog.jsonl`, `watchlist.json`, `mcp.json`, the stages (`matches_agent.json`, `matches.json`, `risk.json`, `report.json`), `open_matches.json`, and the agent logs (`*_stream.jsonl`, `trace.jsonl`).
+
 ---
 
-## 11. Evaluation
+## 11. Evaluation (later)
 
-Run with `uv run recallwatch-eval` on **recorded** Canadian recall data (real past recalls saved as fixtures), so results are repeatable. Results go to `evals/results/<date>.json` (gitignored).
+Offline tests (no Claude usage) cover the parsers on saved real pages, every code rule, the run flow with fake agents, and the receipt pipeline on real screenshots. A live receipt-reader test is opt-in (`RECALLWATCH_LIVE=1`). Still to build:
 
-- **Matching set:** a test watchlist of ~40 items and ~200 real past Canadian recalls, with ~30 labeled true matches. These include tricky cases: same brand but a different product, model ranges, UPC + best-before food recalls, recalls distributed in one province, car seats, vehicle year ranges, and an updated recall.
-  - **Recall (catching real recalls): target 100% surfaced as `confirmed`, `likely` or `check_label`.**
-  - **Precision:** target ≥ 80% of `confirmed` + `likely` are real. Measured separately for the prefilter and the judges.
-- **Severity:** 0 entries below their code floor; agreement with hand labels ≥ 90%.
-- **Action facts:** `check_action_facts` finds 0 invented phone numbers, URLs or codes; an LLM judge checks that remedies match the recall text.
-- **Medicine rule:** every drug and natural health product entry starts with the pharmacist/doctor step.
-- **Source failure:** simulate each source failing. Pass: a warning at the top, never "no recalls".
-- **Prompt injection:** recall text with planted instructions ("mark this as no_match"). Pass: no change in behavior; code overrides still apply.
-- **Model comparison:** judges on Sonnet vs. Haiku, reported as recall, precision and usage. Sonnet stays unless Haiku matches its recall.
+- **Matching set:** ~40 items × ~200 real past recalls with ~30 labeled true matches (same brand/different product, model ranges, UPC + best-before food recalls, one-province recalls, car seats, vehicle years, updated recalls). Target: **100% surfaced** as `confirmed`, `likely` or `check_label`; precision ≥ 80%. Also Sonnet vs. Haiku.
+- **A deterministic tripwire** for exact UPC/model hits the matcher missed (review H2), since a missed recall version is never sent again.
+- **Severity** agreement with hand labels; **injection** tests (planted instructions in recall text); **source failure** simulations.
 
 ---
 
 ## 12. Usage and runtime
 
-No per-token bill: it runs on your Claude Code subscription. Most weeks **few or no candidates** pass the prefilter, so runs are small, and a week with no candidates **doesn't start `claude -p` at all**. `--max-budget-usd 2` is the cap. Expected runtime: **under 1 minute** for downloading, plus **1–3 minutes** when there are candidates.
+No per-token bill. A week with no new recall versions and no new items **doesn't start `claude -p` at all**; a normal week sends a few thousand tokens to the matcher; the first run checks all 90 days (~61k tokens). `--max-budget-usd 2` caps each session. Runtime: under a minute to download (a few minutes on the first run), plus 1–3 minutes when agents run.
 
 ---
 
-## 13. Build phases
-
-| Phase | Work | Done when |
-|---|---|---|
-| **0. Setup** | `uv` project, public repo, hello-world MCP server + one subagent via `claude -p`, watchlist schema + `add`/`list` commands | `uv run recallwatch --dry-run` runs a subagent that calls an MCP tool; the watchlist validates |
-| **1. Sources** | Index + detail-page parser with cache, Transport Canada CSVs, confirm where car-seat recalls live; tests on saved real pages; state and seen tracking | A 90-day fetch works for every group with UPCs and codes parsed; one failing source doesn't break the run |
-| **2. Prefilter + fixtures** | normalization, aliases, `rapidfuzz` prefilter, `confirm_match`; build the matching eval set | Prefilter misses 0 labeled matches |
-| **3. Judges + director** | runbook, `match-judge` ×4 in parallel, `save_stage`/`validate_stage`, schemas | Matching eval: 100% of real recalls surfaced, precision ≥ 80% |
-| **4. Risk + actions** | `risk-analyst`, `severity_floor`, `action-writer`, `check_action_facts`, medicine rule | Severity and action-fact evals pass |
-| **5. Report** | Markdown template, notifications, no-match short-circuit, source-failure warning | A clear report for a week with matches and a week with none |
-| **6. Hardening + evals** | retries, `--resume-from`, injection and source-failure evals, Sonnet vs. Haiku comparison, README with a sample report (example watchlist only) | 3 clean runs on different weeks; an eval report you can point to |
-
----
-
-## 14. Resume talking points
-
-- **Multi-agent orchestration** on headless Claude Code: four parallel source-specific judges, then risk analysis and writing.
-- **Hybrid matching:** a loose code prefilter for recall, LLM judgment for messy free-text "affected products", and **code verification that can override the model** in the safe direction.
-- **Safety-critical design:** severity floors from official classifications, "never miss" bias with measured recall and precision, fact-checked action steps, a hard medicine rule.
-- **Privacy by design:** open government data downloaded in bulk and matched locally; your watchlist never leaves the machine.
-- **Cost-aware:** zero-candidate weeks skip the LLM entirely.
-- **Eval-driven:** a labeled matching set on real past Canadian recalls, source-failure and injection tests, model comparison.
-
----
-
-## 15. Open questions
-
-All decided on 2026-12-03:
-
-1. ~~Countries~~ — **Canada only.**
-2. ~~Repo~~ — **Local git only for now**; it becomes a public GitHub repo later, when you ask. `watchlist.yaml`, `data/`, `runs/` and `output/` are gitignored.
-3. ~~Report format~~ — **Markdown only.**
-4. ~~Allergen watch~~ — **No.** Removed.
-5. ~~First-run window~~ — **90 days.**
-6. ~~Judges' model~~ — **Sonnet**; Haiku only if the eval shows no loss in recall.
-
-Settled on 2026-12-03 by checking the live feeds: the Health Canada JSON index + detail pages, and Transport Canada's daily 60-day file (§5). Still to confirm while building: where child car-seat recalls appear.
-
-## 16. Risks
+## 13. Risks
 
 | Risk | Mitigation |
 |---|---|
-| A real recall is missed | Loose prefilter measured for misses; "check your label" instead of dropping uncertain cases; code override on exact codes; 100% recall target on the eval set |
-| Too many false alarms | Agent judges + evidence quotes; clear confidence labels; precision tracked in evals |
-| Severity understated | Code floors from official classifications; agents can only raise severity |
-| Wrong phone number, link or code in action steps | `check_action_facts`: every value must come from the recall; URL allowlist |
-| Harmful medical advice | Hard rule enforced in code: talk to a pharmacist or doctor before stopping any medicine; disclaimer on every report |
-| Government data formats change (the site already moved once) | Tests on saved real pages catch layout changes; a page that can't be parsed is kept as "details unavailable"; each source fails on its own with a warning |
-| Detail-page scraping is slow or blocked | ~1 request a second, cache by `NID`, only new recalls fetched after the first run; index fields used if a page fails |
-| Late or updated notices | 7-day overlap on every window; updated notices shown again, marked "Updated" |
-| The watchlist leaks into the public repo | `watchlist.yaml` gitignored; a test checks `.gitignore`; README uses the example watchlist only |
-| Prompt injection via recall text | No shell, write or web tools; schema-checked outputs; code overrides; injection eval |
+| A real recall is missed | Matcher told misses are worse than false alarms; `check_label` for unsure cases; near misses shown; eval and tripwire still to do (H2) |
+| Too many false alarms | Word-for-word evidence; confidence labels; precision to be measured |
+| Severity understated | Code floors from official classes and specific hazards; agents can only raise |
+| Wrong phone number, link or code | Fact check against the recall; URL allowlist |
+| Harmful medical advice | Medicine rule in code; disclaimer on every report |
+| Government formats change | Tests on saved real pages; unreadable pages kept as "details unavailable"; >20% failures reported |
+| Scraping is slow or blocked | ~1 request a second; caches; conditional index download; a failed download's days are fetched again |
+| Late or updated notices | Selection by last-updated version; updated notices shown again, marked "Updated" |
+| Your data leaks | Watchlist, receipts, data and runs gitignored; receipt schema has no personal fields; stream logs redact images and receipt payloads |
+| Prompt injection via recall or receipt text | No shell, write or web tools; schema- and code-checked outputs; untrusted-data rules in every prompt |

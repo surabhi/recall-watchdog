@@ -112,7 +112,7 @@ def _folder_date(name: str) -> str | None:
 # WHAT: Every purchase in the receipts folder (each subfolder with images, or each loose image), with a
 #       receipt_id hashed from the contents of all its images.
 # WHY:  One purchase = all its screenshots, read together, so overlapping screenshots aren't listed twice.
-# WHO CALLS: scan (each run and `receipts`), and indirectly show.
+# WHO CALLS: scan (each run and `list`), and indirectly show.
 def purchases() -> list[dict]:
     """Every purchase in the receipts folder: {key, folder_date, files, receipt_id}."""
     root = folder()

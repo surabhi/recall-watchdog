@@ -1,4 +1,6 @@
-"""Health Canada / CFIA "Recalls and Safety Alerts" -> schemas.Recall (code only, no agents).
+"""recalls-rappels.canada.ca "Recalls and Safety Alerts" -> schemas.Recall (code only, no agents).
+
+The one recall source: Health Canada, CFIA and Transport Canada all publish here.
 
 1. A JSON index (all recalls, summary fields only), downloaded in bulk and cached.
 2. Each recall's detail page, which has the affected-products table (UPCs, models,
@@ -24,7 +26,7 @@ from ..schemas import Group, Product, Recall, VehicleRow
 
 # WHAT: The index's "Organization" value -> our source group.
 # WHY:  The group picks the severity-floor rules (severity.floor), the province flag (food only),
-#       the medicine rule (health) and the report's pair ids ("food-1"). Unknown organizations fall back
+#       the medicine rule (health) and the metrics in meta.json. Unknown organizations fall back
 #       to "consumer" (group_for), so a recall is never dropped.
 ORG_TO_GROUP: dict[str, Group] = {
     "CFIA": "food",
@@ -54,7 +56,7 @@ PROVINCES = [
 #       (checked 2026-12-03) and the file changes about once a day, so most re-checks cost a few hundred
 #       bytes instead of 16 MB (review I4). The cache is keyed by file age, not by window, since the index
 #       always holds every recall.
-# WHO CALLS: pipeline.prepare, once per run (the result is shared by the HC and TC steps).
+# WHO CALLS: pipeline.prepare, once per run (the result is passed to load_recalls).
 def fetch_index(client: httpx.Client) -> list[dict]:
     cache = config.CACHE_DIR / "hc_index.json"
     tags = config.CACHE_DIR / "hc_index.headers.json"
@@ -360,9 +362,9 @@ def from_index_only(entry: dict) -> Recall:
 
 # WHAT: Source entry point: index (passed in by pipeline.prepare, or fetched) -> window -> fetch and parse
 #       each page (sequential, paced), with progress logging and an index-only fallback per recall.
-# WHY:  Called by pipeline.prepare inside its own try/except, so a Health Canada failure (e.g. the index
-#       is down) marks only this source as failed. Pages are fetched one at a time with a pause, which is
-#       slow on a first run but polite; the page cache makes later runs fast.
+# WHY:  Called by pipeline.prepare inside a try/except, so a failure (e.g. the index is down) gives a report
+#       that says the recalls couldn't be checked, never a false "no recalls". Pages are fetched one at a time
+#       with a pause, which is slow on a first run but polite; the page cache makes later runs fast.
 # WHO CALLS: pipeline.prepare.
 def load_recalls(client: httpx.Client, since: date, log=print, index: list[dict] | None = None) -> list[Recall]:
     index = index if index is not None else fetch_index(client)

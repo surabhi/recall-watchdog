@@ -3,17 +3,18 @@ sequenceDiagram
     actor You
     participant RW as recallwatch (code)
     participant WL as config/watchlist.yaml
-    participant Gov as Government sources
+    participant Gov as recalls-rappels.canada.ca
     participant Matcher as recall-matcher agent
 
     You->>RW: recallwatch add
     RW-->>You: category? brand? product? model, UPC, lot, year?
     You->>RW: answers (re-asked if invalid)
-    RW->>WL: append the item, keep your comments, skip duplicates
+    RW->>WL: append the item at the end, keep your comments, skip duplicates
     You->>RW: recallwatch (next run)
     RW->>RW: new item id never checked before
-    RW->>Gov: download the full 90-day window
-    RW->>Matcher: ALL recalls in the window (not only new ones)
+    RW->>Gov: the usual 90-day download (mostly cached)
+    RW->>Matcher: new items: compare with every recall in their lookback<br/>known items: only recalls marked new
+    Note over RW,Matcher: lookback = 90 days for a watchlist item,<br/>30 days before purchase for a receipt item
     Matcher->>RW: matches for the new item (and any others)
     RW->>RW: matches already reported for old items are skipped
-    RW-->>You: report covers the new item against 90 days of recalls
+    RW-->>You: report covers the new item

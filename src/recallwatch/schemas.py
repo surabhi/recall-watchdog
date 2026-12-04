@@ -56,7 +56,7 @@ class VehicleRow(BaseModel):
 #       severity.apply before agents see the recall; details_available=False marks a recall known only
 #       from the index summary (kept, never dropped).
 # WHO CALLS: built by sources.hc.parse_detail / from_index_only; re-loaded from runs/<run>/recalls.json by
-#       pipeline.finish_matching and stages.Run.
+#       pipeline.finish_matching / record and stages.Run.
 class Recall(BaseModel):
     recall_id: str                       # "HC-83033" (the index NID, whichever agency published it)
     publisher: Literal["HC", "CFIA", "TC"]

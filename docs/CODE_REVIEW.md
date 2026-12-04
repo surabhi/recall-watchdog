@@ -2,6 +2,8 @@
 
 _2026-12-03 · Reviewed at commit `0e45030` plus this pass's comment-only changes · Scope: `src/recallwatch/**`, `.claude/agents/*`, `prompts/`, `templates/`, `config/`, `tests/`, and the run artifacts in `runs/` and `output/`_
 
+> **Status update (later on 2026-12-03).** This is the first review, kept as written. Two later changes superseded much of it: the matching redesign (§2a), and then the adversarial review (`ADVERSARIAL_REVIEW.md`, "Status"). In particular, `seen.json` + `open_matches.json` became one `data/state.json`; `pairs.json` became `matches.json`; the Transport Canada CSVs (H6, L1's TC links) were replaced by the recall pages; the MCP cache (M8) is now a plain load-once; the PID lock (M9) is now an `fcntl.flock`; `append_item` (M7) now appends at the end of the file or prints the YAML; and the `open` and `clean` commands (C1, L10) were removed (the report's Still open section and automatic pruning replace them). For the findings still open, see `CODE_REVIEW_2026-12-03.md` and the `REVIEW(<id>)` markers in the code.
+
 ## 1. Summary
 
 The architecture is sound and the main safety ideas are good: code builds the facts, agents make the judgment calls, typed stage hand-offs go through `save_stage`, code overrides only push in the safe direction, there are severity floors and a medicine rule, every source can fail on its own, and agents get no shell, write or web tools. The codebase is small (~1,900 lines in `src/`), easy to read and mostly well factored. All 34 offline tests pass.

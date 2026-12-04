@@ -3,7 +3,7 @@
 A multi-agent tool that checks **Canadian recalls** (Health Canada, CFIA, Transport Canada) against a **watchlist of things your household owns**. It writes a Markdown report with plain-English action steps.
 
 - Runs on **headless Claude Code (`claude -p`)** with your Claude subscription. No API key, no paid data.
-- Recalls are downloaded in bulk, so the government never sees what you own. Matching is done by Claude (Sonnet) in **one `claude -p` call** that compares every item with every recall.
+- Recalls are downloaded in bulk, so the government never sees what you own. Matching is done by Claude (Sonnet) in **one `claude -p` call** that compares your items with every recall that's new since the last check (and new items with older recalls too).
 - Code does the facts; agents do the judgment. Every match must quote the recall word for word, and every phone number, code and link in the report is checked against the recall.
 
 ## Setup
@@ -53,7 +53,7 @@ A product you buy for the first time is checked against recalls from 30 days bef
 ```bash
 .venv/bin/recallwatch list                   # receipt items grouped by purchase date, and how long each is checked
 .venv/bin/recallwatch promote item-1a2b3c4d  # copy one into watchlist.yaml (checked forever)
-.venv/bin/recallwatch --no-receipts        # skip receipts for a run
+.venv/bin/recallwatch --no-receipts          # skip receipts for a run
 ```
 
 Each run writes its own report, `output/YYYY-MM-DD_HHMMSS.md`, and a copy at `output/latest.md`, so a second run on the same day never replaces an earlier report. A match is reported as new once. After that it stays in the report's **📌 Still open** section until you run `recallwatch dismiss` (it comes back as new if the recall is updated). If a step fails, you still get a report and a notification: a failed matching step says so at the top, and a match the assistant couldn't write up is shown with text taken straight from the recall, and only the write-up is redone on the next run (matching isn't repeated). Each run's files (recalls, the matcher's recall list, every agent stage, the agent log and costs in `meta.json`) are in `runs/YYYY-MM-DD_HHMMSS/`; run folders and cached pages older than 90 days are deleted automatically (`[runs] keep_days`). Long-lived state (what was checked, reported, dismissed) is one file, `data/state.json`. Set `RECALLWATCH_HOME` to keep `data/`, `runs/` and `output/` somewhere else (handy for experiments).
@@ -63,22 +63,23 @@ Each run writes its own report, `output/YYYY-MM-DD_HHMMSS.md`, and a copy at `ou
 ```
 code: download recalls (one index + pages for Health Canada, CFIA and Transport Canada) → severity floors
       → compact recall list (≈500 characters per recall)
-  └─ nothing new or updated since the last run? → short report, no Claude usage
-claude -p  recall-matcher (Sonnet), ONE call       → every item × every recall; matches + word-for-word quote
+  └─ no new or updated recall versions and no new items? → skip the matcher (no Claude usage)
+claude -p  recall-matcher (Sonnet), ONE call       → known items × new recalls, new items × their lookback;
+                                                    matches + word-for-word quote
                                                     + tags serious recalls in your watched categories
-code: check quotes, drop matches already reported, province flags
-  └─ no new matches and nothing "worth knowing"? → "no new recalls" report
+code: check quotes, drop matches already reported, add matches still waiting for a write-up, province flags
+  └─ nothing to write up and nothing "worth knowing"? → "no new recalls" report
 claude -p  recall-director
   ├─ risk-analyst    → severity (never below the code floor) + "worth knowing"
   └─ action-writer   → what's wrong / is mine affected / what to do (fact-checked)
-code: render Markdown → notify
+code: render Markdown → save state (data/state.json) → notify → prune old run folders
 ```
 
-The matcher reads all your items and a compact line per recall (title, brands, affected products with UPCs, models and lot codes, provinces, vehicle makes/models/years) in its prompt: about 2–5k tokens on a weekly run and about 56k on a 90-day run. For recalls it's unsure about, it can fetch the full details. It also lists its **near misses** (e.g. "Honda recall lists only the Pilot, not the CR-V"), shown in a collapsed "Looked at and ruled out" section, so a wrong "not mine" can be spotted. Each agent's model is the `model:` line in `.claude/agents/<agent>.md`. Recall versions already checked aren't sent again. When you add an item, older recalls in its lookback are sent too, marked so that your other items aren't compared with them a second time.
+The matcher reads all your items and a compact line per recall (title, brands, affected products with UPCs, models and lot codes, provinces, vehicle makes/models/years) in its prompt: a few thousand tokens on a weekly run and about 61k when all 90 days are checked (the first run). For recalls it's unsure about, it can fetch the full details. It also lists its **near misses** (e.g. "Honda recall lists only the Pilot, not the CR-V"), shown in a collapsed "Looked at and ruled out" section, so a wrong "not mine" can be spotted. Each agent's model is the `model:` line in `.claude/agents/<agent>.md`. Recall versions already checked aren't sent again. When you add an item, older recalls in its lookback are sent too, marked so that your other items aren't compared with them a second time.
 
 Rules enforced in code (agents can't bypass them):
 - Every match must point at a real item and recall and quote the recall word for word.
-- Severity can't go below the floor from official fields (CFIA Class 1, health-product Type I, child car seats, and others).
+- Severity can't go below the floor from official fields (CFIA Class 1, health-product Type I, child car seats, and others). Consumer products have no official class: infant products and choking, strangulation, suffocation, lead or magnet/battery hazards are urgent; fire, burns, shock and cuts are high; anything else is medium.
 - Phone numbers, links and codes in the report must appear in the recall.
 - For medicine recalls, the first step is always to talk to a pharmacist or doctor.
 - If the download fails (or more than 20% of recall pages can't be read), the report says so; what *was* checked is kept, and the rest is downloaded and checked again next run. A recall whose page never loads is checked from its summary for 3 runs, then counted as checked (and checked again if the page loads later).
@@ -86,6 +87,6 @@ Rules enforced in code (agents can't bypass them):
 
 **Worth knowing.** `watch_categories` in your watchlist is free text (e.g. `[car seats, toys, e-bikes]`). The recall-matcher decides which urgent or high recalls belong to each category, so you don't need exact keywords. Code then drops your own matches and anything already shown, and the risk-analyst picks up to 5.
 
-See `docs/USE_CASES.md` for diagrams of the five most common use cases, `docs/SEQUENCE_DIAGRAMS.md` for sequence diagrams of every flow and step, and `docs/PLAN.md` for the full design.
+See `docs/USE_CASES.md` for diagrams of the five most common use cases, `docs/SEQUENCE_DIAGRAMS.md` for sequence diagrams of every flow and step, and `docs/PLAN.md` for the design. `docs/ADVERSARIAL_REVIEW.md` lists the latest simplifications; the two `docs/CODE_REVIEW*.md` files are earlier reviews.
 
 _This is a helper, not an official notice. Always check the official recall page._

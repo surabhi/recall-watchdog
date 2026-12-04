@@ -1,12 +1,14 @@
-"""Builds the recall-matcher's whole prompt: the household, every item, the watched categories and a
-compact catalog of every recall in the window (code only; called from pipeline.prepare and run.run_matcher).
+"""Builds the recall-matcher's whole prompt: the household, every item (split into known and new items when
+needed), the watched categories and a compact catalog of the recalls to check: new or updated recall
+versions, plus older ones in a new item's lookback, marked so known items skip them (code only; called
+from pipeline.prepare and run.run_matcher).
 
 A full recall record averages ~4.6 KB (page text, issue, instructions). The matcher needs only
 what identifies the affected products, so each recall is cut down to ~500 characters: title,
 brands, affected products (brand, name, size, UPCs, models, codes), provinces, and vehicle
-make/model/years. A 90-day window (~420 recalls) is then ~56k tokens and a weekly run ~2-5k, so
-every item x every recall fits in one call. Details for a recall the matcher is unsure about come
-from the recall_details tool.
+make/model/years. A full 90-day catalog (~435 recalls, first run only) is then ~246k characters
+(~61k tokens) and a weekly run a few thousand, so every item x every recall fits in one call.
+Details for a recall the matcher is unsure about come from the recall_details tool.
 """
 
 from __future__ import annotations
@@ -17,7 +19,8 @@ from .schemas import Item, Recall, Watchlist
 
 # WHAT: Largest catalog (in characters) sent in one prompt (~150k tokens).
 # WHY:  Sonnet's context is 200k tokens; this leaves room for instructions, tool results and output.
-#       A larger window has to be split with --since instead of failing halfway through a run.
+#       A larger catalog is refused before the call (lower [window] first_run_days) instead of failing
+#       halfway through a run.
 # REVIEW(M10): JSON with UPCs/codes is closer to ~3 chars/token, so this is near 200k tokens; cap lower
 #       and split the catalog into batches instead of refusing the run.
 MAX_CATALOG_CHARS = 600_000

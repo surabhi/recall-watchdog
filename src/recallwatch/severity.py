@@ -97,7 +97,7 @@ def floor(recall: Recall) -> tuple[Severity, str]:
 # WHY:  Applied once, before anything is saved to the run folder, so every later step (the catalog the
 #       matcher reads, the risk-analyst's floor check, worth-knowing selection, the report) sees the
 #       same floor, and a replay of the run reproduces it from recalls.json.
-# WHO CALLS: pipeline.prepare, for every recall after downloading and de-duplicating.
+# WHO CALLS: pipeline.prepare, for every recall after downloading.
 def apply(recall: Recall) -> Recall:
     recall.severity_floor, recall.floor_reason = floor(recall)
     return recall

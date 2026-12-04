@@ -36,9 +36,7 @@ def test_real_90_day_food_catalog_is_small_and_keeps_codes():
 def test_every_catalog_value_passes_the_word_for_word_quote_check(tmp_path):
     # A quote the matcher copies from its catalog must never be rejected by _save_matches.
     (tmp_path / "recalls.json").write_text(json.dumps([r.model_dump() for r in REAL_FOOD]))
-    for name, body in (("pairs", "{}"), ("worth_candidates", "[]"),
-                       ("watchlist", Watchlist().model_dump_json())):
-        (tmp_path / f"{name}.json").write_text(body)
+    (tmp_path / "watchlist.json").write_text(Watchlist().model_dump_json())
     r = stages.Run(tmp_path)
     for rec in REAL_FOOD:
         d = catalog.compact_recall(rec)
@@ -104,7 +102,7 @@ def test_oversized_catalog_is_refused_before_calling_claude(tmp_path, monkeypatc
     try:
         run.run_matcher(tmp_path)
     except RuntimeError as exc:
-        assert "--since" in str(exc)
+        assert "first_run_days" in str(exc)
     else:
         raise AssertionError("expected RuntimeError")
 

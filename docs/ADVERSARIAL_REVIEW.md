@@ -4,7 +4,7 @@ The job here is to argue against the design: what's overkill, what should be sim
 
 ## Status (updated 2026-12-03, same day)
 
-Every item below was fixed, in two commits after the working tree was committed (`aba350c`):
+Every item below was fixed, in two commits after the working tree was committed (`aba350c`). The docs (README, PLAN, USE_CASES, SEQUENCE_DIAGRAMS, `diagrams/*.mmd`) and code comments were then updated to match, and status notes were added to both earlier code reviews:
 
 - **Bugs and inefficiencies** (`1c90e4e`): B1–B6 and I1–I7.
 - **Overkill** (the commit after it): O1–O11.

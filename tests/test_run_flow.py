@@ -177,12 +177,12 @@ def test_failed_source_still_saves_what_was_checked_but_holds_its_window(harness
     # Review B1: what was checked is recorded (not reported as new on every run); only the window waits.
     real = pipeline.prepare
 
-    def tc_down(run_dir, *a, **kw):
+    def source_down(run_dir, *a, **kw):
         meta = real(run_dir, *a, **kw)
         meta["sources_ok"][state.SOURCE] = False
         (run_dir / "meta.json").write_text(json.dumps(meta))     # prepare writes meta.json; later steps re-read it
         return meta
-    monkeypatch.setattr(pipeline, "prepare", tc_down)
+    monkeypatch.setattr(pipeline, "prepare", source_down)
     assert go() == 0
     assert "Transport Canada couldn't be checked" in harness["notes"][-1][1].read_text()
     assert state.last_success() is None                     # never fully succeeded: full window next run

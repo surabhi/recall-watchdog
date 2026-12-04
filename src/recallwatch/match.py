@@ -18,7 +18,7 @@ from .schemas import PROVINCES, Recall
 #       note. It's a fact about the recall, so code computes it instead of trusting the agent.
 #       Only food (CFIA) recalls list distribution provinces; other groups always return False.
 #       REVIEW(L17): regional wording ("Atlantic provinces") counts as outside.
-# WHO CALLS: pipeline.finish_matching, which stores the result on each Pair (stages.get_risk then shows
+# WHO CALLS: pipeline.finish_matching, which stores the result on each Match (stages.get_risk then shows
 #       it to the risk-analyst, and render.build_context to the reader).
 def outside_province(r: Recall, province_code: str) -> bool:
     if r.group != "food" or not r.provinces or not province_code:

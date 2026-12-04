@@ -54,12 +54,12 @@ HC_INDEX_URL = (
 MEDICINE_STEP = "Talk to your pharmacist or doctor before you stop taking it."
 
 
-# WHAT: Parse config/pipeline.toml once and return it as a dict: look-back windows, fetch pacing, per-agent
-#       budgets and timeouts, report limits, receipt expiry days.
+# WHAT: Parse config/pipeline.toml once and return it as a dict: the 90-day window, fetch pacing, per-agent
+#       budgets and timeouts, report limits, receipt expiry and lookback days, run-folder retention.
 # WHY:  One place for every tunable so nothing is hard-coded in the pipeline. lru_cache because it's read in
 #       hot paths (every MCP tool call, every fetch); the price is that edits need a new process to apply.
-# WHO CALLS: main._since, sources.hc.fetch_index / load_recalls, run.build_command / _run_claude,
-#       stages.get_matches / _save_risk, receipts.folder / keep_days.
+# WHO CALLS: main._since / _finish, pipeline.new_item_start, sources.hc.fetch_index / load_recalls,
+#       run.build_command / _run_claude, stages.get_matches / _save_risk, receipts.folder / keep_days.
 @lru_cache
 def settings() -> dict:
     with open(CONFIG_DIR / "pipeline.toml", "rb") as f:

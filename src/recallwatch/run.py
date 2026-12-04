@@ -1,9 +1,9 @@
 """Launch the agents with headless Claude Code (`claude -p`) on the user's subscription, never the API.
 
-Three separate sessions per run, each with its own least-privilege tool list: receipt-reader (Read scoped
-to the staged images), recall-matcher (one call over the whole catalog via stdin) and recall-director
-(starts risk-analyst then action-writer as subagents). Each writes a per-run mcp.json, streams stream-json
-events to runs/<run>/*.jsonl (redacted), and enforces a timeout. Called only from main.cmd_run.
+Up to three separate sessions per run, each with its own least-privilege tool list: receipt-reader (Read
+scoped to the staged images), recall-matcher (one call over the catalog via stdin) and recall-director
+(starts risk-analyst then action-writer as subagents). They share the run's mcp.json (written once), stream
+stream-json events to runs/<run>/*.jsonl (redacted), and enforce a timeout. Called only from main.cmd_run.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ DENIED = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "Web
 # WHAT: Write runs/<run>/mcp.json, which starts this package's MCP server with the run folder in its env.
 # WHY:  A per-run config pins the server to this run's files; sys.executable keeps it in the same venv.
 #       ROOT, HOME and DATA_DIR are passed too, so a test's temporary folders are the ones the server uses.
-# WHO CALLS: run_matcher, run_agents and read_receipts, before each `claude -p`.
+# WHO CALLS: run_matcher, run_agents and read_receipts, before each `claude -p` (only the first one writes).
 def write_mcp_config(run_dir: Path) -> Path:
     path = run_dir / "mcp.json"
     if path.exists():                      # one per run folder; every session of the run uses the same one
@@ -106,11 +106,12 @@ def build_command(prompt: str | None, mcp_path: Path, agent: str = "recall-direc
 MATCHER_ALLOWED = ["mcp__recallwatch__recall_details", "mcp__recallwatch__save_stage"]
 
 
-# WHAT: The single matching call: the recall-matcher agent reads every item and the compact catalog of
-#       every recall (sent through stdin) and saves its matches with save_stage("matches").
-# WHY:  All matching is done by the model, in one call. stdin is used because a 90-day catalog is ~220 KB,
-#       too large to pass comfortably as a command-line argument. Raises if the catalog is too big for one
-#       context, so the user can narrow the window with --since instead of the run failing mid-way.
+# WHAT: The single matching call: the recall-matcher agent reads every item and the compact catalog of the
+#       recalls to check (sent through stdin) and saves its matches with save_stage("matches").
+# WHY:  All matching is done by the model, in one call. stdin is used because a full 90-day catalog is
+#       ~250 KB, too large to pass comfortably as a command-line argument. Raises if the catalog is too big
+#       for one context, so the user can shorten the window instead of the run failing mid-way. (Not
+#       --since: a --since run records nothing, so the next run would be just as big.)
 #       Agent/Task are also denied, so the matcher can't hand its judgment to an unconstrained subagent.
 #       Success is judged by the caller from the saved stage, not from this call's result.
 # WHO CALLS: main.cmd_run (step 4a), only when pipeline.prepare found recalls to match.
@@ -118,7 +119,7 @@ def run_matcher(run_dir: Path, log=print) -> dict:
     text = (run_dir / "catalog.jsonl").read_text()
     if len(text) > catalog.MAX_CATALOG_CHARS:
         raise RuntimeError(f"the recall list is too large for one matching call ({len(text):,} characters); "
-                           "use --since with a later date")
+                           "lower [window] first_run_days in config/pipeline.toml")
     wl = Watchlist.model_validate_json((run_dir / "watchlist.json").read_text())
     meta = json.loads((run_dir / "meta.json").read_text())
     n = len(text.splitlines()) if text else 0

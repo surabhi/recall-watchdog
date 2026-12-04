@@ -97,9 +97,9 @@ def test_mcp_server_loads_the_run_once(run_dir, monkeypatch):
 # ---------- atomic writes and the run lock ----------
 
 def test_write_atomic_leaves_no_temp_file(tmp_path):
-    target = tmp_path / "x" / "seen.json"
+    target = tmp_path / "x" / "state.json"
     state.write_atomic(target, "{}")
-    assert target.read_text() == "{}" and [p.name for p in target.parent.iterdir()] == ["seen.json"]
+    assert target.read_text() == "{}" and [p.name for p in target.parent.iterdir()] == ["state.json"]
 
 
 def test_run_lock_blocks_a_second_run_and_survives_crashed_runs(tmp_path, monkeypatch):

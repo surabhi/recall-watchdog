@@ -33,13 +33,14 @@ def _since(args, today: date) -> date:
 
 
 # WHAT: The main run: read new receipts -> load + merge the watchlist -> download and build the catalog
-#       (code) -> ONE matching call (recall-matcher) -> director call for severity and action steps (only
-#       if something matched) -> _finish (report, state, notification).
+#       (code) -> ONE matching call (recall-matcher, skipped when nothing is new) -> finish_matching (adds
+#       earlier matches still waiting for a write-up) -> director call for severity and action steps (only
+#       if there is something to write up) -> _finish (report, state, notification).
 # WHY:  Orchestrates the "code does facts, agents do judgment" pipeline, and protects its safety
-#       properties: no Claude usage when there is nothing new, and state is advanced only after a complete
-#       run with every source OK, so a failed window is checked again next time. Each agent step is
-#       followed by a code check of what it saved (stages.validate_stage), not by trusting its exit code.
-#       Returns the process exit code (0 only for a complete run).
+#       properties: no Claude usage when there is nothing new; nothing is recorded if matching failed, so
+#       it is redone next time; a failed download or write-up keeps what was checked and redoes only the
+#       rest. Each agent step is followed by a code check of what it saved (stages.validate_stage), not by
+#       trusting its exit code. Returns the process exit code (0 only when matching and write-up finished).
 # WHO CALLS: main, for `recallwatch` / `recallwatch run`, inside state.RunLock.
 def cmd_run(args) -> int:
     today = date.today()

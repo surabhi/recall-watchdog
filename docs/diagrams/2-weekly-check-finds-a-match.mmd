@@ -9,11 +9,11 @@ sequenceDiagram
     participant Mac as Report + notification
 
     You->>RW: recallwatch
-    RW->>RW: download, severity floors, compact recall list
-    RW->>Matcher: every item x every new recall
+    RW->>RW: download, severity floors, compact list of new recalls
+    RW->>Matcher: your items x the new recalls
     Matcher->>RW: save match: your PC cookies = recall HC-83033,<br/>verdict likely, word-for-word quote
     RW->>RW: quote really in the recall? item and recall real?
-    RW->>RW: number the pair, flag sold outside your province
+    RW->>RW: number it (m1), flag sold outside your province
     RW->>Dir: 1 match, N worth-knowing candidates
     Dir->>Risk: start risk-analyst
     Risk->>RW: get_matches, then save severity (never below the code floor)
@@ -26,3 +26,4 @@ sequenceDiagram
     RW->>RW: record the match as reported and still open
     RW->>Mac: card per match, sorted by severity, official link
     Mac-->>You: notification (sound if urgent)
+    Note over RW,Writer: if the write-up fails: code-written cards now,<br/>and only the write-up is redone next run
