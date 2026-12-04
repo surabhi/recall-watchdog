@@ -21,10 +21,21 @@ ALL_MATCHES = [m("item-0", "HC-83033"), m("item-1", "HC-83023", quote=DRUG_QUOTE
 CRIB_TAG = {"recall_id": "HC-1", "category": "infant products", "reason": "A baby crib."}
 
 
-def save_and_finish(run_dir, matches=ALL_MATCHES, worth=()):
+def save_and_finish(run_dir, matches=ALL_MATCHES, worth=(), tripwire=False):
+    # The fixture's PC cookies item carries the recall's real UPC, so the exact-code tripwire would add that
+    # match on its own; tests about other rules turn it off.
     res = stages.save_stage(stages.Run(run_dir), "matches", {"matches": matches, "worth_knowing": list(worth)})
     assert res["ok"], res
-    return pipeline.finish_matching(run_dir)
+    settings = config.settings()
+    old = settings.get("matching")
+    settings["matching"] = {"code_tripwire": tripwire}
+    try:
+        return pipeline.finish_matching(run_dir)
+    finally:
+        if old is None:
+            settings.pop("matching")
+        else:
+            settings["matching"] = old
 
 
 # ---------- matcher output is grounded in real data ----------
@@ -329,3 +340,37 @@ def test_watched_category_reaches_the_analyst_and_the_report(run_dir):
         {"recall_id": "HC-1", "headline": "Dreamy cribs: entrapment hazard", "summary": "Stop using it."}]})["ok"]
     md = render.render(run_dir)
     assert "**Dreamy cribs: entrapment hazard** _(infant products)_" in md
+
+
+# ---------- exact-code tripwire (review H2) ----------
+
+def test_tripwire_adds_an_exact_upc_hit_the_matcher_missed(run_dir):
+    # item-0 has UPC 060383024840; the recall prints it as "0 60383 02484 0". The matcher saves nothing.
+    meta = save_and_finish(run_dir, [], tripwire=True)
+    matches = json.loads((run_dir / "matches.json").read_text())["matches"]
+    assert meta["tripwire_matches"] == 1 and len(matches) == 1
+    m = matches[0]
+    assert (m["item_id"], m["recall_id"], m["verdict"]) == ("item-0", "HC-83033", "confirmed")
+    assert m["evidence_quote"] == "0 60383 02484 0" and "Code check" in m["reason"]
+    assert stages._norm_ws(m["evidence_quote"]) in stages.Run(run_dir).quote_source(stages.Run(run_dir).recalls["HC-83033"])
+
+
+def test_tripwire_never_duplicates_a_matcher_match_and_can_be_turned_off(run_dir):
+    meta = save_and_finish(run_dir, [m("item-0", "HC-83033")], tripwire=True)
+    assert meta["tripwire_matches"] == 0 and meta["matches"] == 1
+    assert save_and_finish(run_dir, [], tripwire=False)["matches"] == 0
+
+
+def test_code_hit_rules():
+    from recallwatch import match
+    from recallwatch.schemas import Product
+    r = Recall(recall_id="HC-9", publisher="HC", group="consumer", title="t", url="u",
+               products=[Product(upcs=["0 60383 02484 0"], models=["IP-DUO60"], codes=["2027 AL 25 26210BE 67M1"])])
+    hit = lambda **kw: match.code_hit(Item(category="appliance", brand="b", **kw), r)
+    assert hit(upc="060383024840") == "0 60383 02484 0"
+    assert hit(model="ip duo60") == "IP-DUO60"
+    assert hit(lot="67M1") == "2027 AL 25 26210BE 67M1"            # one whole token of a code
+    assert hit(lot="7M1") is None and hit(upc="0603830248") is None  # too short / not whole
+    assert hit(model="IP-DUO") is None
+    car = Item(category="vehicle", make="LEXUS", model="RX 350", year=2026)
+    assert match.code_hit(car, r.model_copy(update={"products": [Product(models=["RX 350"])]})) is None

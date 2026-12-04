@@ -74,7 +74,8 @@ def new_item_start(items: list[Item], known: set[str], today: date) -> date | No
 #       cost no Claude usage at all (an empty list skips the matcher in main.cmd_run).
 # WHO CALLS: prepare, with the state's "checked" versions and known items.
 # REVIEW(H2): once a version is recorded as checked, existing items are never compared with it again, so a
-#       single matcher miss is permanent. Add a deterministic tripwire and a matcher eval.
+#       matcher miss is permanent. Mitigated, not solved: exact codes are also checked in code (_tripwire),
+#       and evals/run_matching_eval.py measures the matcher's recall; a miss with no code to match stays missed.
 def select_to_match(recalls: list[Recall], items: list[Item], checked: dict, known_items: set[str],
                     today: date) -> list[tuple[Recall, bool]]:
     start = new_item_start(items, known_items, today)
@@ -179,8 +180,10 @@ def finish_matching(run_dir: Path) -> dict:
     saved = json.loads(agent_path.read_text()) if agent_path.exists() else {"matches": [], "worth_knowing": []}
     st = state.load()
     from_agent = {state.pair_key(m["item_id"], m["recall_id"]) for m in saved["matches"]}
+    tripwire = _tripwire(run_dir, wl, recalls, from_agent, meta) if agent_path.exists() else []
+    from_agent |= {state.pair_key(m["item_id"], m["recall_id"]) for m in tripwire}
     pending = pending_writeups(st, recalls, {i.item_id for i in wl.items})
-    candidates = saved["matches"] + [p for p in pending if state.pair_key(p["item_id"], p["recall_id"]) not in from_agent]
+    candidates = saved["matches"] + tripwire + [p for p in pending if state.pair_key(p["item_id"], p["recall_id"]) not in from_agent]
 
     matches: list[Match] = []
     skipped = 0
@@ -204,10 +207,40 @@ def finish_matching(run_dir: Path) -> dict:
     (run_dir / "matches.json").write_text(json.dumps(
         {"matches": [m.model_dump() for m in matches], "worth_candidates": worth}, indent=1, ensure_ascii=False))
 
-    meta.update({"matches": len(matches), "matches_found": len(candidates),
+    meta.update({"matches": len(matches), "matches_found": len(candidates), "tripwire_matches": len(tripwire),
                  "already_checked_pairs_skipped": skipped, "worth_candidates": len(worth)})
     (run_dir / "meta.json").write_text(json.dumps(meta, indent=1))
     return meta
+
+
+# WHAT: Exact-code matches the matcher didn't list: for each pair it was asked to compare (a new recall with
+#       any item, or any recall with a new item), match.code_hit. Each becomes a "confirmed" match whose
+#       quote is the code as the recall prints it. Off when [matching] code_tripwire = false.
+# WHY:  Review H2: the matcher's misses are permanent, so an exact UPC, model or lot printed in the recall is
+#       also checked in code. This relaxes "no code backstop" only for exact codes, and only in the safe
+#       direction (it adds a match; it never removes or overrides one).
+# WHO CALLS: finish_matching, when the matcher ran (its save exists).
+def _tripwire(run_dir: Path, wl: Watchlist, recalls: dict[str, Recall], already: set[str], meta: dict) -> list[dict]:
+    if not config.settings().get("matching", {}).get("code_tripwire", True):
+        return []
+    lines = [json.loads(line) for line in (run_dir / "catalog.jsonl").read_text().splitlines() if line.strip()]
+    marked = any("new" in d for d in lines)
+    new_recalls = {d["recall_id"] for d in lines if d.get("new") or not marked}
+    new_items = set(meta.get("new_items") or [])
+    out = []
+    for d in lines:
+        r = recalls[d["recall_id"]]
+        for item in wl.items:
+            if state.pair_key(item.item_id, r.recall_id) in already:
+                continue
+            if r.recall_id not in new_recalls and item.item_id not in new_items:
+                continue                     # compared on an earlier run
+            if text := match.code_hit(item, r):
+                out.append({"item_id": item.item_id, "recall_id": r.recall_id, "verdict": "confirmed",
+                            "evidence_quote": text,
+                            "reason": f"Code check: your item's code is listed in the recall ({text}). "
+                                      "The assistant didn't list this match; code added it."})
+    return out
 
 
 # WHAT: After a run whose matching finished, update state.json in one pass: the recall versions the matcher

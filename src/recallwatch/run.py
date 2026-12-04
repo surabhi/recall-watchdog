@@ -82,16 +82,18 @@ def agent_model(agent: str) -> str:
 # WHY:  dontAsk + explicit allow/deny = unattended runs that can't prompt for (or gain) permissions;
 #       --strict-mcp-config ignores any other MCP servers the user has configured; --max-budget-usd
 #       caps usage; stream-json gives an event log we save and parse.
-#       allowed/denied default to the director session's lists; callers pass narrower ones.
+#       allowed/denied default to the director session's lists; callers pass narrower ones. `model`
+#       overrides the agent file's model (used by the matching eval to compare models).
 # WHO CALLS: run_matcher (prompt via stdin), run_agents (director) and read_receipts.
 # REVIEW(M7): user-level settings (hooks, CLAUDE.md, memory) still load; add --setting-sources project.
 def build_command(prompt: str | None, mcp_path: Path, agent: str = "recall-director",
-                  allowed: list[str] | None = None, denied: list[str] | None = None) -> list[str]:
+                  allowed: list[str] | None = None, denied: list[str] | None = None,
+                  model: str | None = None) -> list[str]:
     s = config.settings()["agents"]
     return [
         "claude", "-p", *([prompt] if prompt is not None else []),
         "--agent", agent,
-        "--model", agent_model(agent),
+        "--model", model or agent_model(agent),
         "--mcp-config", str(mcp_path), "--strict-mcp-config",
         "--permission-mode", "dontAsk",
         "--allowedTools", *(allowed or ALLOWED),
@@ -115,7 +117,7 @@ MATCHER_ALLOWED = ["mcp__recallwatch__recall_details", "mcp__recallwatch__save_s
 #       Agent/Task are also denied, so the matcher can't hand its judgment to an unconstrained subagent.
 #       Success is judged by the caller from the saved stage, not from this call's result.
 # WHO CALLS: main.cmd_run (step 4a), only when pipeline.prepare found recalls to match.
-def run_matcher(run_dir: Path, log=print) -> dict:
+def run_matcher(run_dir: Path, log=print, model: str | None = None) -> dict:
     text = (run_dir / "catalog.jsonl").read_text()
     if len(text) > catalog.MAX_CATALOG_CHARS:
         raise RuntimeError(f"the recall list is too large for one matching call ({len(text):,} characters); "
@@ -126,7 +128,7 @@ def run_matcher(run_dir: Path, log=print) -> dict:
     prompt = catalog.build_prompt(wl, text, n, meta.get("new_items"))
     mcp_path = write_mcp_config(run_dir)
     denied = DENIED + ["Agent", "Task"]
-    cmd = build_command(None, mcp_path, agent="recall-matcher", allowed=MATCHER_ALLOWED, denied=denied)
+    cmd = build_command(None, mcp_path, agent="recall-matcher", allowed=MATCHER_ALLOWED, denied=denied, model=model)
     return _run_claude(run_dir, cmd, "matcher_stream.jsonl", log, stdin_text=prompt)
 
 

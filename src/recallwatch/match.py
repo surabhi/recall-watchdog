@@ -1,7 +1,9 @@
-"""Code-side facts about matches that aren't matching itself (province, and which tagged recalls to show).
+"""Code-side facts about matches: the exact-code tripwire, the province flag, and which tagged recalls to show.
 
-Matching (which of your items a recall affects) is done entirely by the recall-matcher
-agent in one `claude -p` call (see catalog.py and run.run_matcher). This module only:
+Matching (which of your items a recall affects) is done by the recall-matcher agent in one `claude -p`
+call (see catalog.py and run.run_matcher). This module only:
+- finds exact-code hits the matcher didn't list (code_hit: your item's UPC, model or lot printed in the
+  recall's affected products), a narrow safety net that can only add a match, never remove one,
 - flags food recalls distributed outside the household's province, and
 - turns the matcher's watched-category tags into "worth knowing" candidates (the categorizing itself is
   the matcher's judgment; this module only applies the code facts: severity, already shown, matched).
@@ -9,7 +11,45 @@ agent in one `claude -p` call (see catalog.py and run.run_matcher). This module 
 
 from __future__ import annotations
 
-from .schemas import PROVINCES, Recall
+import re
+
+from .schemas import PROVINCES, Item, Recall
+
+
+# WHAT: A code without spaces, dashes or punctuation, upper-case ("0 60383 02484 0" -> "060383024840").
+# WHY:  Labels and recalls print the same code with different spacing; only the characters must match.
+# WHO CALLS: code_hit.
+def _norm_code(s: str) -> str:
+    return re.sub(r"[^0-9A-Za-z]", "", s).upper()
+
+
+# WHAT: The recall's own text for the first of the item's codes (UPC, model, lot) that the recall lists in its
+#       affected products, or None. A UPC or model must equal a listed UPC or model; a lot (or a model) may
+#       also be one whole token of a listed code ("67M1" in "2027 AL 25 26210BE 67M1"). Codes under 4
+#       characters, and vehicles (whose `model` is a model name, not a code), are ignored.
+# WHY:  The tripwire for review H2: the matcher is the only judge and a missed recall version is never sent
+#       again, so an exact code printed in the recall is checked in code as well. It returns the recall's
+#       exact text, so the added match carries a word-for-word quote like any other. Only exact codes count,
+#       so it adds no fuzzy false alarms; it never removes or changes a match the matcher made.
+# WHO CALLS: pipeline.finish_matching, for item x recall pairs the matcher was asked to compare.
+def code_hit(item: Item, recall: Recall) -> str | None:
+    if item.category == "vehicle":       # a vehicle's `model` is its model name; vehicles match on make + year too
+        return None
+    wanted = [(_norm_code(c), kind) for c, kind in ((item.upc, "upc"), (item.model, "model"), (item.lot, "lot"))
+              if len(_norm_code(c)) >= 4]
+    if not wanted:
+        return None
+    for p in recall.products:
+        listed = [(u, "upc") for u in p.upcs] + [(m, "model") for m in p.models] + [(c, "code") for c in p.codes]
+        for text, kind in listed:
+            whole = _norm_code(text)
+            tokens = {_norm_code(t) for t in text.split()}
+            for code, item_kind in wanted:
+                if code == whole and (item_kind == kind or kind == "code"):
+                    return text
+                if item_kind in ("lot", "model") and kind == "code" and code in tokens:
+                    return text
+    return None
 
 
 # WHAT: True when a food recall names provinces and the household's province isn't one of them (and

@@ -12,3 +12,5 @@ __pycache__/
 .env
 # receipt screenshots — personal, never commit
 /receipts/
+# eval scratch run folders
+evals/.work/

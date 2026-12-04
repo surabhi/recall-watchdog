@@ -11,6 +11,10 @@ index_max_age_hours = 6
 max_budget_usd = 2.0
 timeout_minutes = 25
 
+[matching]
+code_tripwire = true         # also add a match when your item's exact UPC, model or lot is printed in the recall
+                             # and the recall-matcher didn't list it (can only add matches, never remove them)
+
 [report]
 max_worth_knowing = 5
 
