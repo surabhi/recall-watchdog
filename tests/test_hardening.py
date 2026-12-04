@@ -10,28 +10,50 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-
 from conftest import FOOD_QUOTE
+
 from recallwatch import config, mcp_server, pipeline, receipts, render, run, stages, state, trace_hook
 
 ROOT = Path(__file__).parents[1]
 PNG = bytes.fromhex(
     "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
-    "0000000d4944415478da63f8cfc0f01f0005000201a5d5a1a40000000049454e44ae426082")
+    "0000000d4944415478da63f8cfc0f01f0005000201a5d5a1a40000000049454e44ae426082"
+)
 
 
 # ---------- near misses are validated and shown ----------
 
+
 def test_ruled_out_near_misses_are_validated_and_shown_collapsed(run_dir):
     r = stages.Run(run_dir)
-    match = {"item_id": "item-0", "recall_id": "HC-83033", "verdict": "likely", "evidence_quote": FOOD_QUOTE, "reason": "same"}
-    bad = stages.save_stage(r, "matches", {"matches": [match], "ruled_out": [
-        {"item_id": "item-0", "recall_id": "HC-83033", "reason": "also a match?"},        # in both lists
-        {"item_id": "item-9", "recall_id": "HC-1", "reason": "unknown item"}]})
+    match = {
+        "item_id": "item-0",
+        "recall_id": "HC-83033",
+        "verdict": "likely",
+        "evidence_quote": FOOD_QUOTE,
+        "reason": "same",
+    }
+    bad = stages.save_stage(
+        r,
+        "matches",
+        {
+            "matches": [match],
+            "ruled_out": [
+                {"item_id": "item-0", "recall_id": "HC-83033", "reason": "also a match?"},  # in both lists
+                {"item_id": "item-9", "recall_id": "HC-1", "reason": "unknown item"},
+            ],
+        },
+    )
     errs = " ".join(bad["errors"])
     assert "keep it in one list" in errs and "unknown item_id or recall_id" in errs
-    ok = stages.save_stage(r, "matches", {"matches": [match], "ruled_out": [
-        {"item_id": "item-1", "recall_id": "HC-1", "reason": "A crib, not senna tablets."}]})
+    ok = stages.save_stage(
+        r,
+        "matches",
+        {
+            "matches": [match],
+            "ruled_out": [{"item_id": "item-1", "recall_id": "HC-1", "reason": "A crib, not senna tablets."}],
+        },
+    )
     assert ok["ok"] and ok["ruled_out"] == 1
     pipeline.finish_matching(run_dir)
     md = render.render(run_dir)
@@ -40,13 +62,15 @@ def test_ruled_out_near_misses_are_validated_and_shown_collapsed(run_dir):
 
 # ---------- receipt images: conversion failures, redaction, trace privacy ----------
 
+
 def test_failed_heic_conversion_is_logged_and_nothing_is_staged(tmp_path, monkeypatch):
     inbox = tmp_path / "inbox" / "2026-11-20"
     inbox.mkdir(parents=True)
     (inbox / "a.heic").write_bytes(b"not really heic")
     monkeypatch.setattr(receipts, "folder", lambda: tmp_path / "inbox")
-    monkeypatch.setattr(receipts.subprocess, "run",
-                        lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "unsupported format"))
+    monkeypatch.setattr(
+        receipts.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "unsupported format")
+    )
     lines: list[str] = []
     staged = receipts.stage(tmp_path / "run", receipts.scan(), log=lines.append)
     assert staged == []
@@ -55,20 +79,49 @@ def test_failed_heic_conversion_is_logged_and_nothing_is_staged(tmp_path, monkey
 
 
 def test_stream_log_redacts_images_and_receipt_payloads():
-    event = {"type": "user", "message": {"content": [{"type": "tool_result", "content": [
-        {"type": "image", "source": {"type": "base64", "data": "iVBORw0KGgo" * 1000}}]}]}}
-    call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "mcp__recallwatch__save_receipt",
-                                                          "input": {"receipt_id": "abc", "data": "{\"items\": []}"}}]}}
+    event = {
+        "type": "user",
+        "message": {
+            "content": [
+                {
+                    "type": "tool_result",
+                    "content": [{"type": "image", "source": {"type": "base64", "data": "iVBORw0KGgo" * 1000}}],
+                }
+            ]
+        },
+    }
+    call = {
+        "type": "assistant",
+        "message": {
+            "content": [
+                {
+                    "type": "tool_use",
+                    "name": "mcp__recallwatch__save_receipt",
+                    "input": {"receipt_id": "abc", "data": '{"items": []}'},
+                }
+            ]
+        },
+    }
     out = json.dumps(run._redact(event)) + json.dumps(run._redact(call))
     assert "iVBORw0KGgo" not in out and "[removed]" in out
-    assert "\"receipt_id\": \"abc\"" in out and "items" not in out
+    assert '"receipt_id": "abc"' in out and "items" not in out
 
 
 def test_trace_hook_does_not_log_receipt_payloads(tmp_path, monkeypatch):
     monkeypatch.setenv("RECALLWATCH_RUN_DIR", str(tmp_path))
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
-        "hook_event_name": "SubagentStop", "tool_name": "mcp__recallwatch__save_receipt",
-        "tool_input": {"receipt_id": "abc", "data": "{\"customer_name\": \"X\"}"}})))
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps(
+                {
+                    "hook_event_name": "SubagentStop",
+                    "tool_name": "mcp__recallwatch__save_receipt",
+                    "tool_input": {"receipt_id": "abc", "data": '{"customer_name": "X"}'},
+                }
+            )
+        ),
+    )
     trace_hook.main()
     line = (tmp_path / "trace.jsonl").read_text()
     assert "customer_name" not in line and "not logged" in line
@@ -76,16 +129,18 @@ def test_trace_hook_does_not_log_receipt_payloads(tmp_path, monkeypatch):
 
 def test_trace_hook_command_skips_python_outside_a_run():
     settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
-    assert list(settings["hooks"]) == ["SubagentStop"]      # review I5: no Python start-up per tool call
+    assert list(settings["hooks"]) == ["SubagentStop"]  # review I5: no Python start-up per tool call
     commands = [h["command"] for hooks in settings["hooks"].values() for entry in hooks for h in entry["hooks"]]
     assert commands and all(c.startswith('[ -z "$RECALLWATCH_RUN_DIR" ] ||') for c in commands)
     env = {k: v for k, v in os.environ.items() if k != "RECALLWATCH_RUN_DIR"}
-    done = subprocess.run(["sh", "-c", commands[0]], env={**env, "CLAUDE_PROJECT_DIR": "/nonexistent"},
-                          capture_output=True)
-    assert done.returncode == 0          # nothing started, no error, even without a .venv
+    done = subprocess.run(
+        ["sh", "-c", commands[0]], env={**env, "CLAUDE_PROJECT_DIR": "/nonexistent"}, capture_output=True
+    )
+    assert done.returncode == 0  # nothing started, no error, even without a .venv
 
 
 # ---------- MCP server caches the run ----------
+
 
 def test_mcp_server_loads_the_run_once(run_dir, monkeypatch):
     monkeypatch.setenv("RECALLWATCH_RUN_DIR", str(run_dir))
@@ -95,6 +150,7 @@ def test_mcp_server_loads_the_run_once(run_dir, monkeypatch):
 
 
 # ---------- atomic writes and the run lock ----------
+
 
 def test_write_atomic_leaves_no_temp_file(tmp_path):
     target = tmp_path / "x" / "state.json"
@@ -109,8 +165,8 @@ def test_run_lock_blocks_a_second_run_and_survives_crashed_runs(tmp_path, monkey
         with pytest.raises(SystemExit, match="in progress"):
             state.RunLock().__enter__()
         with pytest.raises(SystemExit, match="in progress"):
-            state.dismiss("HC-1")                              # dismiss waits for the run (review L3)
-    for leftover in ("99999999", ""):                         # a dead pid, or a crash before writing it (B4)
+            state.dismiss("HC-1")  # dismiss waits for the run (review L3)
+    for leftover in ("99999999", ""):  # a dead pid, or a crash before writing it (B4)
         (tmp_path / "run.lock").write_text(leftover)
         with state.RunLock():
             assert (tmp_path / "run.lock").read_text() == str(os.getpid())
@@ -118,11 +174,14 @@ def test_run_lock_blocks_a_second_run_and_survives_crashed_runs(tmp_path, monkey
 
 # ---------- agent permissions and models, cleanup ----------
 
+
 def test_director_session_allows_exactly_its_agents_tools():
     tools = set()
     for name in ("recall-director", "risk-analyst", "action-writer"):
         text = (ROOT / ".claude" / "agents" / f"{name}.md").read_text()
-        tools |= {t.strip() for t in next(l for l in text.splitlines() if l.startswith("tools:"))[6:].split(",")}
+        tools |= {
+            t.strip() for t in next(line for line in text.splitlines() if line.startswith("tools:"))[6:].split(",")
+        }
     assert set(run.ALLOWED) == tools
     assert not any("*" in t for t in run.ALLOWED)
 
@@ -158,10 +217,10 @@ def test_receipt_hashes_are_cached_by_size_and_mtime(tmp_path, monkeypatch):
     monkeypatch.setattr(receipts, "HASHES", tmp_path / "hashes.json")
     first = receipts.purchases()[0]["receipt_id"]
     cache = json.loads((tmp_path / "hashes.json").read_text())
-    (key, (size, mtime, _)), = cache.items()
+    ((key, (size, mtime, _)),) = cache.items()
     (tmp_path / "hashes.json").write_text(json.dumps({key: [size, mtime, "0" * 40]}))
-    assert receipts.purchases()[0]["receipt_id"] != first          # the cached hash was used, not the file
-    os.utime(inbox / "a.png", ns=(1, 1))                             # touched: hashed again
+    assert receipts.purchases()[0]["receipt_id"] != first  # the cached hash was used, not the file
+    os.utime(inbox / "a.png", ns=(1, 1))  # touched: hashed again
     assert receipts.purchases()[0]["receipt_id"] == first
 
 
@@ -169,6 +228,21 @@ def test_recallwatch_home_moves_data_runs_and_output_together(tmp_path):
     # Review B5: an experiment pointed at another home can't write the real runs/ or output/latest.md.
     code = "from recallwatch import config; print(config.DATA_DIR, config.RUNS_DIR, config.OUTPUT_DIR)"
     env = {k: v for k, v in os.environ.items() if not k.startswith("RECALLWATCH_")}
-    out = subprocess.run([sys.executable, "-c", code], env={**env, "RECALLWATCH_HOME": str(tmp_path)},
-                         capture_output=True, text=True, check=True).stdout.split()
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**env, "RECALLWATCH_HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
     assert out == [str(tmp_path / "data"), str(tmp_path / "runs"), str(tmp_path / "output")]
+
+
+def test_tests_cannot_reach_the_network_or_the_real_folders():
+    # Review M5: the shared fixture blocks real HTTP and redirects every folder a run writes.
+    import httpx
+
+    with pytest.raises(RuntimeError, match="must not use the network"):
+        httpx.get("https://recalls-rappels.canada.ca/")
+    for folder in (config.CACHE_DIR, config.RUNS_DIR, config.OUTPUT_DIR, state.STATE):
+        assert not str(folder).startswith(str(ROOT / "data")) and "pytest" in str(folder), folder
