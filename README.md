@@ -68,14 +68,15 @@ Haiku missed the one product that needed a tool call to read the full recall, an
 Needs Python 3.12+ and the `claude` CLI (Claude Code) logged in to your Claude account (no API key is used; `ANTHROPIC_API_KEY` is removed from the agents' environment).
 
 ```bash
-python3.12 -m venv .venv && .venv/bin/pip install -e . pytest
+make install                       # .venv + pip install -e ".[dev]"  (or: python3.12 -m venv .venv && .venv/bin/pip install -e ".[dev]")
 cp config/watchlist.example.yaml config/watchlist.yaml     # then edit it, or: .venv/bin/recallwatch add
 
 .venv/bin/recallwatch              # check the last 90 days (only new or updated recalls go to Claude)
 .venv/bin/recallwatch --dry-run    # download and build the recall list only; no agents
 .venv/bin/recallwatch list         # your watchlist and the items found in receipts
 .venv/bin/recallwatch dismiss HC-83033 [item-1a2b3c4d]    # dealt with it: stop showing it under "Still open"
-.venv/bin/python -m pytest         # offline tests (no Claude usage)
+make check                         # lint (ruff), types (mypy), offline tests: the same checks CI runs
+make eval MODEL=haiku RUNS=2       # live matching eval (uses Claude); `make help` lists every target
 ```
 
 The report goes to `output/<run time>.md` and `output/latest.md`, with a macOS notification (a sound if something urgent matched). A match stays under **📌 Still open** on later reports until you dismiss it, and comes back if the recall is updated.

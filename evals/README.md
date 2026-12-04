@@ -17,6 +17,7 @@ The recall-matcher is the one judgement the whole system depends on: if it misse
 - **Same code path as production:** catalog, prompt, the locked-down `claude -p` command and the save checks are the real ones; only the model is overridden. Runs use a throwaway `RECALLWATCH_HOME` (`evals/.work/`, gitignored).
 
 ```bash
+make eval MODEL=sonnet RUNS=2      # or call the script directly:
 .venv/bin/python evals/run_matching_eval.py --model sonnet --runs 2
 .venv/bin/python evals/run_matching_eval.py --model haiku --runs 2
 .venv/bin/python evals/run_matching_eval.py --summary     # rebuild RESULTS.md (re-scores saved runs with current labels)
