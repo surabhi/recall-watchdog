@@ -95,12 +95,13 @@ def agent_model(agent: str) -> str:
 # WHAT: The full `claude -p` command line for one headless agent session. With prompt=None the prompt
 #       is read from stdin (used for the matcher's large catalog).
 # WHY:  dontAsk + explicit allow/deny = unattended runs that can't prompt for (or gain) permissions;
-#       --strict-mcp-config ignores any other MCP servers the user has configured; --max-budget-usd
+#       --strict-mcp-config ignores any other MCP servers the user has configured; --setting-sources project
+#       loads only this repo's .claude/ settings, so the user's own hooks, permissions and instructions can't
+#       change how the agents behave (review M7; checked with CLI 2.1.336); --max-budget-usd
 #       caps usage; stream-json gives an event log we save and parse.
 #       allowed/denied default to the director session's lists; callers pass narrower ones. `model`
 #       overrides the agent file's model (used by the matching eval to compare models).
 # WHO CALLS: run_matcher (prompt via stdin), run_agents (director) and read_receipts.
-# REVIEW(M7): user-level settings (hooks, CLAUDE.md, memory) still load; add --setting-sources project.
 def build_command(
     prompt: str | None,
     mcp_path: Path,
@@ -121,6 +122,8 @@ def build_command(
         "--mcp-config",
         str(mcp_path),
         "--strict-mcp-config",
+        "--setting-sources",
+        "project",
         "--permission-mode",
         "dontAsk",
         "--allowedTools",

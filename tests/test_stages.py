@@ -531,3 +531,15 @@ def test_code_hit_rules():
     assert hit(model="IP-DUO") is None
     car = Item(category="vehicle", make="LEXUS", model="RX 350", year=2026)
     assert match.code_hit(car, r.model_copy(update={"products": [Product(models=["RX 350"])]})) is None
+
+
+def test_evidence_quote_must_identify_the_product(run_dir):
+    # Review M4: a generic word or page boilerplate is not evidence.
+    r = stages.Run(run_dir)
+    for quote in ("Recall", "Cookies", "Do not use"):  # one word, or only in the instructions, not an identifying field
+        res = stages.save_stage(r, "matches", {"matches": [m("item-0", "HC-83033", quote=quote)]})
+        assert not res["ok"], quote
+    for quote in ("Honey Crunchy Cubs", "0 60383 02484 0", "67M1"):  # product words, a UPC, a code
+        assert stages.specific_quote(stages._norm_ws(quote)), quote
+    assert stages.save_stage(r, "matches", {"matches": [m("item-0", "HC-83033", quote="0 60383 02484 0")]})["ok"]
+    assert not stages.specific_quote("cadbury") and stages.specific_quote("ip-duo60")

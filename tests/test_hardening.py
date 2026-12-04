@@ -246,3 +246,26 @@ def test_tests_cannot_reach_the_network_or_the_real_folders():
         httpx.get("https://recalls-rappels.canada.ca/")
     for folder in (config.CACHE_DIR, config.RUNS_DIR, config.OUTPUT_DIR, state.STATE):
         assert not str(folder).startswith(str(ROOT / "data")) and "pytest" in str(folder), folder
+
+
+def test_a_partly_unreadable_purchase_is_not_staged_so_it_is_retried(tmp_path, monkeypatch):
+    # Review M2: one failed HEIC conversion used to let the rest be saved and the folder marked done.
+    inbox = tmp_path / "inbox" / "2026-11-20"
+    inbox.mkdir(parents=True)
+    (inbox / "a.png").write_bytes(PNG)
+    (inbox / "b.heic").write_bytes(b"not really heic")
+    monkeypatch.setattr(receipts, "folder", lambda: tmp_path / "inbox")
+    monkeypatch.setattr(
+        receipts.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "unsupported format")
+    )
+    lines: list[str] = []
+    assert receipts.stage(tmp_path / "run", receipts.scan(), log=lines.append) == []
+    assert not (tmp_path / "run" / "receipts").exists() or not any((tmp_path / "run" / "receipts").iterdir())
+    assert receipts.scan() and any("tried again next run" in line for line in lines)
+
+
+def test_agents_load_only_project_settings():
+    # Review M7: the user's own hooks, permissions and instructions must not reach the headless agents.
+    for agent in ("recall-matcher", "recall-director", "receipt-reader"):
+        cmd = run.build_command("hi", Path("mcp.json"), agent=agent)
+        assert cmd[cmd.index("--setting-sources") + 1] == "project"

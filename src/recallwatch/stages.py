@@ -126,19 +126,34 @@ class Run:
         d["label"] = item.label()
         return d
 
-    # WHAT: All recall text an evidence quote may come from, normalized. It covers every field in the
-    #       matcher's catalog (title, brands, products, vehicle make + model, affected text) plus full text.
-    # WHY:  Lets code verify that the matcher's quote really appears in the recall (no paraphrase or
-    #       invented evidence).
-    # REVIEW(M4): includes the whole page text (boilerplate too), so a generic phrase passes. The matcher
-    #       prompt asks for title/brands/products/vehicles/affected_text only; check against those.
+    # WHAT: The recall fields that identify the affected products (title, brands, product rows, vehicle
+    #       make + model + year, the full affected-products text), normalized and joined with " | " so a quote
+    #       can't span two fields. Not the issue, the instructions or the rest of the page.
+    # WHY:  The evidence must show which product is recalled. Review M4: checking against the whole page let
+    #       boilerplate ("Recall", "consumer product") count as evidence. These are exactly the fields the
+    #       matcher's catalog and recall_details show and its prompt says to quote from.
     # WHO CALLS: _save_matches, once per match.
     def quote_source(self, r: Recall) -> str:
-        bits = [r.title, *r.brands, r.raw_text, r.affected_text, r.issue, r.what_to_do]
+        bits = [r.title, *r.brands, r.affected_text]
         for p in r.products:
             bits += [p.brand, p.name, p.size, *p.upcs, *p.models, *p.codes]
-        bits += [f"{v.year} {v.make} {v.model}" for v in r.vehicles]
-        return _norm_ws(" ".join(bits))
+        for v in r.vehicles:
+            bits += [f"{v.year or ''} {v.make} {v.model}", f"{v.make} {v.model}"]
+        return " | ".join(_norm_ws(b) for b in bits if b)
+
+
+# WHAT: Is a quote specific enough to identify a product: two or more words, or one code-like token
+#       (4+ letters/digits including a digit, e.g. a UPC, model or lot)?
+# WHY:  Review M4: a single generic word ("Recall", "Cookies") proves nothing about which product is recalled.
+#       Real quotes are product names or codes; a lone brand word ("Cadbury") must come with the product.
+#       Limit: a generic multi-word phrase from the title ("recalled due to") still passes.
+# WHO CALLS: _save_matches, before the word-for-word check.
+def specific_quote(quote: str) -> bool:
+    words = quote.split()
+    if len(words) >= 2:
+        return True
+    token = re.sub(r"[^0-9a-z]", "", quote.lower())
+    return len(token) >= 4 and any(c.isdigit() for c in token)
 
 
 # ---------------- reads for agents ----------------
@@ -321,8 +336,17 @@ def _save_matches(run: Run, data: dict) -> dict:
         if (m.item_id, m.recall_id) in seen:
             errors.append(f"{where}: listed twice; give each item+recall pair once")
         seen.add((m.item_id, m.recall_id))
-        if _norm_ws(m.evidence_quote).strip(" .\"'") not in run.quote_source(run.recalls[m.recall_id]):
-            errors.append(f"{where}: evidence_quote is not word-for-word in the recall text")
+        quote = _norm_ws(m.evidence_quote).strip(" .\"'")
+        if not specific_quote(quote):
+            errors.append(
+                f"{where}: evidence_quote is too short to identify the product; quote at least two words "
+                "(e.g. brand and product) or a full UPC, model or lot code"
+            )
+        elif quote not in run.quote_source(run.recalls[m.recall_id]):
+            errors.append(
+                f"{where}: evidence_quote is not word-for-word in the recall's title, brands, "
+                "affected products or vehicles"
+            )
     # Watched-category tags: the category is the matcher's judgment; code checks it is one the household
     # actually watches (case and "_" ignored) and that the recall is real. Severity is filtered later.
     watched = {c.lower(): c for c in run.watchlist.watch_categories}

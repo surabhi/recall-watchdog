@@ -175,6 +175,7 @@ def stage(run_dir: Path, new: list[dict], log=print) -> list[dict]:
         dest = run_dir / "receipts" / p["receipt_id"]
         dest.mkdir(parents=True, exist_ok=True)
         paths = []
+        failed = False
         for n, src in enumerate(p["files"], 1):
             ext = src.suffix.lower()
             if ext in (".heic", ".heif"):
@@ -183,16 +184,20 @@ def stage(run_dir: Path, new: list[dict], log=print) -> list[dict]:
                     ["sips", "-s", "format", "jpeg", str(src), "--out", str(target)], capture_output=True, text=True
                 )
                 if res.returncode != 0:
-                    # REVIEW(M2): the rest of the purchase is still staged, and once saved it is marked
-                    # "done" (its receipt_id includes this file), so this image is never read.
+                    # Review M2: staging the rest would mark the whole purchase "done" once saved (its
+                    # receipt_id covers this file too), so this image would never be read. Skip the purchase.
                     log(f"  couldn't convert {src.name} in '{p['key']}' to JPEG: {res.stderr.strip()[:200]}")
-                    continue
+                    failed = True
+                    break
             else:
                 target = dest / f"{n:02d}{'.jpg' if ext == '.jpeg' else ext}"
                 shutil.copyfile(src, target)
             paths.append(str(target.resolve()))
-        if not paths:
-            log(f"  no readable images in '{p['key']}'; it will be tried again next run")
+        if failed or not paths:
+            shutil.rmtree(dest, ignore_errors=True)
+            log(
+                f"  '{p['key']}' wasn't read this time (an image couldn't be prepared); it will be tried again next run"
+            )
             continue
         # Last-resort purchase date (the earliest file modification time) when the folder has no date
         # and none is visible on the receipt.

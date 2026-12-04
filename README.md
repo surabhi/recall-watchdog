@@ -121,7 +121,7 @@ docs/                design, use cases, sequence diagrams, design reviews, a sam
 
 - The matcher's judgement is the core risk: a recall it misses (with no exact code to catch it) isn't re-checked. The eval measures this, but on one household and one 90-day window.
 - macOS only for notifications (the rest is portable Python); English feeds only; Canada only.
-- Open review findings are still marked `REVIEW(<id>)` in the code (e.g. the quote check accepts short generic phrases; headless sessions inherit user-level Claude Code settings).
+- Smaller open review findings are still marked `REVIEW(<id>)` in the code (e.g. receipt items in most categories never expire; the catalog size cap assumes ~4 characters per token).
 
 ## License
 

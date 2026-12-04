@@ -333,7 +333,7 @@ class AgentMatch(BaseModel):
     item_id: str
     recall_id: str
     verdict: Verdict
-    evidence_quote: str = Field(min_length=3, max_length=300)  # REVIEW(M4): 3 chars lets "Recall" pass
+    evidence_quote: str = Field(min_length=3, max_length=300)  # specificity: stages.specific_quote
     reason: str = Field(min_length=3, max_length=400)
 
 
