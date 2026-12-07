@@ -1,5 +1,5 @@
 # Copy to config/watchlist.yaml (gitignored) and replace with your own items,
-# or run `uv run recallwatch add`.
+# or run `.venv/bin/recallwatch add`.
 household:
   province: "BC"          # 2-letter code in quotes; used to flag food recalls sold only elsewhere
   kids_under_3: false      # raises severity for infant products
