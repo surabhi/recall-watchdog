@@ -3,6 +3,8 @@
 | Doc | What it's for |
 |---|---|
 | [ONBOARDING.md](ONBOARDING.md) | **Start here if you're new:** the domain, the tech, a file-by-file walkthrough of one run, rules of the road and a first-week plan |
+| [USAGE.md](USAGE.md) | Quickstart, the watchlist, receipts and settings |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Agents and tools, privacy, design decisions and trade-offs, project layout |
 | [PLAN.md](PLAN.md) | The design: goals, decisions log, architecture, agents, tools, data, safety gates, risks |
 | [USE_CASES.md](USE_CASES.md) | The five most common flows as short sequence diagrams (sources in [`diagrams/`](diagrams/)) |
 | [SEQUENCE_DIAGRAMS.md](SEQUENCE_DIAGRAMS.md) | Every step of a run, with the real function names, failure paths and the files each step reads and writes |

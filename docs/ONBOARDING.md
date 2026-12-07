@@ -688,7 +688,7 @@ You also need the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code)
 
 Then:
 
-- Read the [README](../README.md) top to bottom, and the [sample report](sample-report.md).
+- Read the [README](../README.md), [ARCHITECTURE.md](ARCHITECTURE.md), [USAGE.md](USAGE.md) and the [sample report](sample-report.md).
 - Open the newest `runs/<stamp>_dry/` folder. Read `meta.json`, then the first 20 lines of `catalog.jsonl`. Find one food, one vehicle and one consumer recall. What does the matcher see for each?
 - Run `.venv/bin/recallwatch list` to see the example watchlist.
 
@@ -795,7 +795,8 @@ These are known and documented; they're not surprises waiting for you. Most are 
 
 | Doc | Read it for |
 |---|---|
-| [README.md](../README.md) | The public summary, headline numbers, quickstart, limits |
+| [README.md](../README.md) | The one-screen public summary: headline numbers, diagram, top limits |
+| [USAGE.md](USAGE.md), [ARCHITECTURE.md](ARCHITECTURE.md) | The detail moved out of the README: setup and settings, design decisions, layout |
 | [docs/sample-report.md](sample-report.md) | The unedited report from a real run |
 | [docs/PLAN.md](PLAN.md) | The design: goals, decisions log, agents, tools, data, safety gates, risks |
 | [docs/USE_CASES.md](USE_CASES.md) | The five most common flows as short diagrams |
